@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797544724,
+  "updated_epoch": 1797547666,
   "plugins": [
     {
       "id": "calico.krillion",
@@ -29,12 +29,12 @@
     {
       "id": "calico.oregon.trail",
       "name": "Oregon Trail",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "1848 overland journey from Independence to Oregon City with illustrated pixel-art dioramas, horses and oxen teams, interactive hazard events, and tap-to-shoot hunting.",
       "kind": "app",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/oregon-trail.calico-plugin",
-      "sha256": "56c1d924c0a7ef5f562a606ca1815256a9442c306efdfd7edfad44b7a36145fd",
-      "size_bytes": 1506039,
+      "sha256": "a4427b0904bb74d318d0938f7b0dff074d5a8a5c029a0d863c30ddefb9bebdf7",
+      "size_bytes": 1533064,
       "permissions": {
         "network_domains": [],
         "allow_custom_bridge": false,
@@ -45,7 +45,7 @@
         "secrets": [],
         "config_fields": []
       },
-      "signature_hex": "ac6c41ae0975e815040c16da8001899a1704c344d523b641311cda732b2b1127a8e41cabb6c846b93d7737fcde5473c9b22acc0a430d6fc475c42c338abd1304"
+      "signature_hex": "b492472f6b50228d9a91c5f2c384cd888b6b3ac69a39c2d05cb3f918563e2bc74f51be32ff9fc1315cc68b88e3a136b6bd57e6182e66b0ec5746d24737483d0d"
     },
     {
       "id": "calico.open.books",
