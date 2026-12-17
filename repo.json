@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797468656,
+  "updated_epoch": 1797469402,
   "plugins": [
     {
       "id": "calico.krillion",
@@ -29,12 +29,12 @@
     {
       "id": "calico.open.books",
       "name": "Open Books & Bridge",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Search and download public-domain EPUB/PDF books (Gutendex, Open Library) or your own self-hosted JSON catalog bridge.",
       "kind": "catalog",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/open-books.calico-plugin",
-      "sha256": "a4702f92aceb686d297a07f2960f21cd22b65d05133eca951bb0b44a4b201571",
-      "size_bytes": 53992,
+      "sha256": "e806d460580da2fdd7b921e0de6ad02f81c69f9aaea346bce9919c781a8ed51a",
+      "size_bytes": 54065,
       "permissions": {
         "network_domains": [
           "gutendex.com",
@@ -64,7 +64,7 @@
           }
         ]
       },
-      "signature_hex": "54f29b19505eac3bf5d74db4ad94b57051744666a95037dc3dcd333a7b5180b5cd58014577c16a311a57902f091a0521a3cd469cc24402edb961c169fae6bc0e"
+      "signature_hex": "1dd211fcf081a9e9cb459a16b4c9beca3a9a2f9581785b342bbff7012b02a38daafced461921c31ac72fd41869b89379f1942fa5f22aab1759e82a294f7fd80d"
     }
   ]
 }
