@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797538778,
+  "updated_epoch": 1797539266,
   "plugins": [
     {
       "id": "calico.krillion",
@@ -29,12 +29,12 @@
     {
       "id": "calico.oregon.trail",
       "name": "Oregon Trail",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "1848 overland wagon journey from Independence, Missouri to Oregon City with animated woodblock trail scenes, river crossings, hunting, trading, and survival.",
       "kind": "app",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/oregon-trail.calico-plugin",
-      "sha256": "510747a285280ba282782ccd6f97f3f86c64bc1a27e7eb7076aaaa420eb7d32d",
-      "size_bytes": 91002,
+      "sha256": "284661bdb0fe6410e9f8dbe8a5765af2f8ac979ac11576077e7363231fcd02d6",
+      "size_bytes": 91313,
       "permissions": {
         "network_domains": [],
         "allow_custom_bridge": false,
@@ -45,7 +45,7 @@
         "secrets": [],
         "config_fields": []
       },
-      "signature_hex": "0a6e1360183da567324a10df67b46505a1163f3f5890bab0ab46786a716049b7463b0a9d2a01fbf9bdf6c0f679f90c3c265c07dadb5f1f7c4ac93d8489e2c70c"
+      "signature_hex": "fd430bf5125e2d8e8014bff5172c216675389eb732f3810777116b545e871b14d73d3f2b21010444aa41b428b98b5eb4e8afce36b24b2f3b4cac16cbe2f55007"
     },
     {
       "id": "calico.open.books",
