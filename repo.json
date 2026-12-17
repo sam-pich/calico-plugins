@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797468173,
+  "updated_epoch": 1797468656,
   "plugins": [
     {
       "id": "calico.krillion",
@@ -12,8 +12,8 @@
       "description": "Reverse-trivia ocean dive inspired by krillion.io. Pick the rarest valid answer across 7 prompts to dive to 7,000m.",
       "kind": "app",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/krillion.calico-plugin",
-      "sha256": "38929f3861fc76fa372b575506c04bc6e5520250be24440ee4e1e044319d4686",
-      "size_bytes": 80920,
+      "sha256": "d1589dcd72b74e00c7f9f6c2fd083ced3bcd014844afcf2ff1e09b1413b492d9",
+      "size_bytes": 80910,
       "permissions": {
         "network_domains": [],
         "allow_custom_bridge": false,
@@ -24,7 +24,7 @@
         "secrets": [],
         "config_fields": []
       },
-      "signature_hex": "f76399f6853fb4319cfafdb719ded00bf84b35784d50d13b6545b844ae203759c5033fa424e87c121362f52967223b5cbc25d1ce1099ba7a49b4483e33f15208"
+      "signature_hex": "b41587379466f000c80baccee923530af7fae6489884ffe582e956eefb0fe2c8ce8a51d6d22d9a53c4cc70b9503a3c1535c3cdb1c4e4a8f4c600929a204af400"
     },
     {
       "id": "calico.open.books",
