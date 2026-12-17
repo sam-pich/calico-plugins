@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "repo_name": "Calico Official (GitHub)",
+  "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
+  "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
+  "updated_epoch": 1797468173,
+  "plugins": [
+    {
+      "id": "calico.krillion",
+      "name": "Krillion",
+      "version": "0.1.0",
+      "description": "Reverse-trivia ocean dive inspired by krillion.io. Pick the rarest valid answer across 7 prompts to dive to 7,000m.",
+      "kind": "app",
+      "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/krillion.calico-plugin",
+      "sha256": "38929f3861fc76fa372b575506c04bc6e5520250be24440ee4e1e044319d4686",
+      "size_bytes": 80920,
+      "permissions": {
+        "network_domains": [],
+        "allow_custom_bridge": false,
+        "books_import": false,
+        "storage_kv": true,
+        "ui_screen": true,
+        "desk_widget": false,
+        "secrets": [],
+        "config_fields": []
+      },
+      "signature_hex": "f76399f6853fb4319cfafdb719ded00bf84b35784d50d13b6545b844ae203759c5033fa424e87c121362f52967223b5cbc25d1ce1099ba7a49b4483e33f15208"
+    },
+    {
+      "id": "calico.open.books",
+      "name": "Open Books & Bridge",
+      "version": "0.1.0",
+      "description": "Search and download public-domain EPUB/PDF books (Gutendex, Open Library) or your own self-hosted JSON catalog bridge.",
+      "kind": "catalog",
+      "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/open-books.calico-plugin",
+      "sha256": "a4702f92aceb686d297a07f2960f21cd22b65d05133eca951bb0b44a4b201571",
+      "size_bytes": 53992,
+      "permissions": {
+        "network_domains": [
+          "gutendex.com",
+          "www.gutenberg.org",
+          "openlibrary.org",
+          "archive.org",
+          "standardebooks.org"
+        ],
+        "allow_custom_bridge": true,
+        "books_import": true,
+        "storage_kv": true,
+        "ui_screen": true,
+        "desk_widget": false,
+        "secrets": [
+          {
+            "key": "bridge_token",
+            "label": "Custom Bridge Token",
+            "description": "Optional bearer token sent as Authorization: Bearer <token> to your custom catalog URL."
+          }
+        ],
+        "config_fields": [
+          {
+            "key": "bridge_url",
+            "label": "Custom JSON Catalog URL",
+            "description": "Optional self-hosted catalog endpoint (for example http://192.168.1.50:8787). Leave blank to use Gutendex and Open Library.",
+            "default_value": ""
+          }
+        ]
+      },
+      "signature_hex": "54f29b19505eac3bf5d74db4ad94b57051744666a95037dc3dcd333a7b5180b5cd58014577c16a311a57902f091a0521a3cd469cc24402edb961c169fae6bc0e"
+    }
+  ]
+}
