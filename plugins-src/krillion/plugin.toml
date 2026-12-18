@@ -1,0 +1,15 @@
+id = "calico.krillion"
+name = "Krillion"
+version = "0.2.1"
+description = "Reverse-trivia ocean dive inspired by krillion.io. Pick the rarest valid answer across 7 prompts to dive to 7,000m."
+author = "Calico"
+kind = "app"
+min_calico_api = 1
+entry_wasm = "plugin.wasm"
+
+[permissions]
+network_domains = []
+allow_custom_bridge = false
+books_import = false
+storage_kv = true
+ui_screen = true

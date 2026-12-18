@@ -1,0 +1,32 @@
+id = "calico.open.books"
+name = "Open Books & Bridge"
+version = "0.1.1"
+description = "Search and download public-domain EPUB/PDF books (Gutendex, Open Library) or your own self-hosted JSON catalog bridge."
+author = "Calico"
+kind = "catalog"
+min_calico_api = 1
+entry_wasm = "plugin.wasm"
+
+[permissions]
+network_domains = [
+    "gutendex.com",
+    "www.gutenberg.org",
+    "openlibrary.org",
+    "archive.org",
+    "standardebooks.org",
+]
+allow_custom_bridge = true
+books_import = true
+storage_kv = true
+ui_screen = true
+
+[[permissions.secrets]]
+key = "bridge_token"
+label = "Custom Bridge Token"
+description = "Optional bearer token sent as Authorization: Bearer <token> to your custom catalog URL."
+
+[[permissions.config_fields]]
+key = "bridge_url"
+label = "Custom JSON Catalog URL"
+description = "Optional self-hosted catalog endpoint (for example http://192.168.1.50:8787). Leave blank to use Gutendex and Open Library."
+default_value = ""

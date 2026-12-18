@@ -1,0 +1,15 @@
+id = "calico.oregon.trail"
+name = "Oregon Trail"
+version = "0.2.3"
+description = "1848 overland journey from Independence to Oregon City with illustrated pixel-art dioramas, horses and oxen teams, interactive hazard events, and tap-to-shoot hunting."
+author = "Calico"
+kind = "app"
+min_calico_api = 1
+entry_wasm = "plugin.wasm"
+
+[permissions]
+network_domains = []
+allow_custom_bridge = false
+books_import = false
+storage_kv = true
+ui_screen = true

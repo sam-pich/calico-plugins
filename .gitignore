@@ -2,3 +2,5 @@
 *.pem
 __pycache__/
 .DS_Store
+plugins-src/*/target/
+plugins-src/*/dist/
