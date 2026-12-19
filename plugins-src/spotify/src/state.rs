@@ -17,18 +17,20 @@ pub const MAX_STATE_JSON_BYTES: usize = 180 * 1024;
 
 // Shared CanvasTap geometry constants (used by both state.rs and canvas.rs).
 pub const PROGRESS_BAR_X: u16 = 160;
+pub const PROGRESS_BAR_Y: u16 = 714;
 pub const PROGRESS_BAR_W: u16 = 944;
 pub const PROGRESS_TAP_X0: u16 = 148;
 pub const PROGRESS_TAP_X1: u16 = 1116;
-pub const PROGRESS_TAP_Y0: u16 = 720;
-pub const PROGRESS_TAP_Y1: u16 = 816;
+pub const PROGRESS_TAP_Y0: u16 = 678;
+pub const PROGRESS_TAP_Y1: u16 = 758;
 
-pub const VOLUME_BAR_X: u16 = 416;
-pub const VOLUME_BAR_W: u16 = 476;
-pub const VOLUME_TAP_X0: u16 = 404;
-pub const VOLUME_TAP_X1: u16 = 904;
-pub const VOLUME_TAP_Y0: u16 = 1180;
-pub const VOLUME_TAP_Y1: u16 = 1272;
+pub const VOLUME_BAR_X: u16 = 168;
+pub const VOLUME_BAR_Y: u16 = 1172;
+pub const VOLUME_BAR_W: u16 = 676;
+pub const VOLUME_TAP_X0: u16 = 156;
+pub const VOLUME_TAP_X1: u16 = 856;
+pub const VOLUME_TAP_Y0: u16 = 1136;
+pub const VOLUME_TAP_Y1: u16 = 1216;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -488,7 +490,9 @@ pub struct AppState {
     #[serde(default)]
     pub setup_page: usize,
 
-    // PKCE QR Handoff state
+    // Phone QR & legacy sign-in handoff state
+    #[serde(default)]
+    pub phone_qr_open: bool,
     #[serde(default)]
     pub qr_handoff_open: bool,
     #[serde(default)]
@@ -617,9 +621,10 @@ impl AppState {
             sleep_track_id: String::new(),
             profile: Some(demo::demo_profile()),
             last_http_status: 0,
-            status_message: "Demo Studio ready — configure Spotify in Setup for live control.".into(),
+            status_message: "Demo Preview — sign in under Account to control your Spotify.".into(),
             last_error: String::new(),
             setup_page: 0,
+            phone_qr_open: false,
             qr_handoff_open: false,
             pkce: None,
             features_cache: BTreeMap::new(),
@@ -690,10 +695,14 @@ impl AppState {
                 st.demo_mode = true;
                 st.seed_demo_if_empty();
             }
-        } else if st.demo_mode && st.profile.as_ref().is_some_and(|p| p.id == "demo_reader") && st.status_message.starts_with("Demo Studio ready") {
+        } else if st.demo_mode
+            && st.profile.as_ref().is_some_and(|p| p.id == "demo_reader")
+            && (st.status_message.starts_with("Demo Preview")
+                || st.status_message.starts_with("Demo Studio ready"))
+        {
             st.demo_mode = false;
             st.profile = None;
-            st.status_message = "Live credentials detected — syncing Spotify.".into();
+            st.status_message = "Account found — connecting to Spotify.".into();
         }
         st
     }
@@ -979,21 +988,34 @@ impl AppState {
     pub fn handle_config_changed(&mut self, cfg: &ApiConfig, now_ms: i64) {
         self.clear_error();
         // Clear any pending PKCE verifier/QR session if OAuth client_id or redirect_uri changed.
+        let cur_redirect = if cfg.redirect_uri.trim().is_empty() {
+            "http://127.0.0.1:8888/callback"
+        } else {
+            cfg.redirect_uri.trim()
+        };
         if let Some(ref pkce) = self.pkce {
             let enc_cid = format!("client_id={}", crate::auth::percent_encode(cfg.client_id.trim()));
-            let cur_redirect = if cfg.redirect_uri.trim().is_empty() {
-                "http://127.0.0.1:8888/callback"
-            } else {
-                cfg.redirect_uri.trim()
-            };
-            if pkce.redirect_uri != cur_redirect || !pkce.authorize_url.contains(&enc_cid) {
+            let cid_matches = pkce
+                .authorize_url
+                .split('&')
+                .any(|p| p == enc_cid || p.ends_with(&format!("?{enc_cid}")));
+            if pkce.redirect_uri != cur_redirect || !cid_matches {
                 self.pkce = None;
                 self.qr_handoff_open = false;
             }
         }
-        // If user entered live credentials in Config, switch out of demo automatically.
-        if cfg.has_credentials() {
+        // If access_token or refresh_token is now present (e.g. after /spotify-signin handshake
+        // or Config edit), clear stale PKCE, exit Demo Mode, and sync live immediately.
+        let has_secret_token = !cfg.access_token_secret.trim().is_empty()
+            || !cfg.refresh_token_secret.trim().is_empty();
+        if has_secret_token {
+            self.pkce = None;
+            self.qr_handoff_open = false;
+            self.phone_qr_open = false;
             self.demo_mode = false;
+            if self.profile.as_ref().is_some_and(|p| p.id == "demo_reader") {
+                self.profile = None;
+            }
             let fp = TokenCache::fingerprint(
                 cfg.client_id.trim(),
                 cfg.access_token_secret.trim(),
@@ -1004,12 +1026,45 @@ impl AppState {
                 self.token_cache.config_fingerprint = fp;
                 self.save_token_cache();
             }
-            self.set_status("Config updated — syncing Spotify.", cfg);
             self.sync_live_dashboard(cfg, now_ms);
-        } else if self.token_cache.access_token.is_empty() && self.token_cache.refresh_token.is_empty() {
-            self.demo_mode = true;
-            self.seed_demo_if_empty();
-            self.set_status("No credentials set — running in offline Demo Mode.", cfg);
+            if self.last_error.is_empty() {
+                if self.last_http_status == 204 {
+                    self.set_status("Connected to Spotify! No active playback device yet.", cfg);
+                } else {
+                    self.set_status("Connected to Spotify!", cfg);
+                }
+            }
+        } else {
+            // If secrets were cleared while token_cache belonged to old secrets, wipe stale cache.
+            // Preserve in-plugin PKCE tokens whose fingerprint matches empty secrets.
+            let empty_fp = TokenCache::fingerprint(cfg.client_id.trim(), "", "");
+            if !self.token_cache.config_fingerprint.is_empty()
+                && self.token_cache.config_fingerprint != empty_fp
+            {
+                self.token_cache.clear();
+                self.save_token_cache();
+            }
+            if self.token_cache.access_token.is_empty() && self.token_cache.refresh_token.is_empty() {
+                let was_live = !self.demo_mode
+                    || self.profile.as_ref().is_some_and(|p| p.id != "demo_reader")
+                    || !self.token_cache.config_fingerprint.is_empty();
+                if self.profile.as_ref().is_some_and(|p| p.id != "demo_reader") {
+                    self.profile = None;
+                }
+                if !self.token_cache.config_fingerprint.is_empty() {
+                    self.token_cache.clear();
+                    self.save_token_cache();
+                }
+                self.demo_mode = true;
+                self.phone_qr_open = false;
+                self.seed_demo_if_empty();
+                self.ensure_demo_lyrics();
+                if was_live {
+                    self.set_status("Signed out — playing sample tracks.", cfg);
+                } else {
+                    self.set_status("Demo Preview — sign in under Account for live playback.", cfg);
+                }
+            }
         }
         self.sync_input_target();
         self.save_state();
@@ -1058,6 +1113,7 @@ impl AppState {
         if let Some(target) = action_id.strip_prefix("nav:") {
             self.add_to_playlist_open = false;
             self.qr_handoff_open = false;
+            self.phone_qr_open = false;
             match target {
                 "now_playing" => {
                     self.screen = Screen::NowPlaying;
@@ -1109,7 +1165,7 @@ impl AppState {
                     _ => self.sync_live_dashboard(cfg, now_ms),
                 }
             } else {
-                self.set_status("Demo synced — switch to Live in Setup with Spotify keys.", cfg);
+                self.set_status("Sample library ready — sign in under Account for live playback.", cfg);
             }
             self.save_state();
             return;
@@ -1544,10 +1600,16 @@ impl AppState {
         // Auth & Setup actions
         if let Some(sub) = action_id.strip_prefix("auth:") {
             match sub {
+                "phone_qr" => {
+                    self.phone_qr_open = true;
+                    self.qr_handoff_open = false;
+                    self.pkce = None;
+                    self.set_status("Scan this code with your phone camera to connect Spotify.", cfg);
+                }
                 "start_pkce" => {
                     if cfg.client_id.trim().is_empty() {
                         self.set_error(
-                            "Enter your Spotify Client ID in Config first to generate a PKCE QR code.".into(),
+                            "Enter your Spotify App ID in Config first.".into(),
                             cfg,
                         );
                     } else {
@@ -1562,12 +1624,14 @@ impl AppState {
                             &mut crate::host_rand_u64,
                         );
                         self.pkce = Some(pkce);
+                        self.phone_qr_open = false;
                         self.qr_handoff_open = true;
                         self.input_target = InputTarget::OAuthCode;
-                        self.set_status("Scan QR on phone, approve, then paste redirect URL above.", cfg);
+                        self.set_status("Scan code on phone, approve, then paste the page link above.", cfg);
                     }
                 }
                 "dismiss_qr" => {
+                    self.phone_qr_open = false;
                     self.qr_handoff_open = false;
                     self.pkce = None;
                     self.sync_input_target();
@@ -1577,7 +1641,7 @@ impl AppState {
                         self.demo_mode = false;
                         self.sync_live_dashboard(cfg, now_ms);
                     } else {
-                        self.set_error("Configure Access Token or Client ID + Refresh Token in Config.".into(), cfg);
+                        self.set_error("Not signed in yet — tap Sign in on Phone (QR).".into(), cfg);
                     }
                 }
                 "toggle_demo" => {
@@ -1585,29 +1649,30 @@ impl AppState {
                     if self.demo_mode {
                         self.seed_demo_if_empty();
                         self.ensure_demo_lyrics();
-                        self.set_status("Demo Mode enabled — offline catalog active.", cfg);
+                        self.set_status("Demo Preview enabled — playing sample tracks.", cfg);
                     } else if self.has_live_auth(cfg) {
                         self.sync_live_dashboard(cfg, now_ms);
                     } else {
                         self.demo_mode = true;
-                        self.set_error("No live credentials configured — staying in Demo Mode.".into(), cfg);
+                        self.set_error("Sign in first to switch to live playback.".into(), cfg);
                     }
                 }
                 "clear_cache" => {
                     self.lyrics_cache.clear();
                     self.features_cache.clear();
                     self.save_lyrics_cache();
-                    self.set_status("Cleared cached lyrics and audio features.", cfg);
+                    self.set_status("Cleared saved lyrics and track notes.", cfg);
                 }
                 "disconnect" => {
                     self.token_cache.clear();
                     self.save_token_cache();
                     self.pkce = None;
+                    self.phone_qr_open = false;
                     self.qr_handoff_open = false;
                     self.profile = None;
                     self.demo_mode = true;
                     self.seed_demo_if_empty();
-                    self.set_status("Cleared cached OAuth session and switched to Demo Mode.", cfg);
+                    self.set_status("Signed out — playing sample tracks.", cfg);
                 }
                 _ => {}
             }
@@ -2081,7 +2146,7 @@ impl AppState {
             }
             Ok(None) => {
                 self.is_playing = false;
-                pending_status = Some("No active playback session (204) — pick a device or play a track.");
+                pending_status = Some("Nothing playing right now — pick a device or song to start.");
             }
             Err(e) => {
                 pending_err = Some(e);
@@ -2163,11 +2228,11 @@ impl AppState {
                 self.current_lyrics = Some(lyr);
                 self.save_lyrics_cache();
                 self.auto_page_lyrics(now_ms);
-                self.set_status("Lyrics loaded from LRCLIB.", cfg);
+                self.set_status("Lyrics loaded.", cfg);
             }
             Ok(None) => {
                 self.current_lyrics = None;
-                self.set_status("No lyrics found on LRCLIB for this track.", cfg);
+                self.set_status("No lyrics found for this song.", cfg);
             }
             Err(e) => {
                 self.set_error(e, cfg);
@@ -2649,7 +2714,7 @@ impl AppState {
             return;
         }
         if dev.id.trim().is_empty() {
-            self.set_status(format!("{} has no addressable Connect device ID.", dev.name), cfg);
+            self.set_status(format!("{} has no addressable Spotify speaker address.", dev.name), cfg);
             return;
         }
         if self.is_live(cfg) {
@@ -2692,7 +2757,7 @@ impl AppState {
         now_ms: i64,
     ) {
         if tr.uri.trim().is_empty() {
-            self.set_status("Track has no playable Spotify URI (local file?).", cfg);
+            self.set_status("This song cannot be played remotely (local file?).", cfg);
             return;
         }
         if self.is_live(cfg) {
@@ -2741,7 +2806,7 @@ impl AppState {
     ) {
         let valid_uris: Vec<String> = uris.into_iter().filter(|u| !u.trim().is_empty()).collect();
         if valid_uris.is_empty() {
-            self.set_status("No playable Spotify URIs in list.", cfg);
+            self.set_status("No playable songs in this list.", cfg);
             return;
         }
         if self.is_live(cfg) {
@@ -2785,7 +2850,7 @@ impl AppState {
         now_ms: i64,
     ) {
         if uri.trim().is_empty() {
-            self.set_status("Item has no playable Spotify URI.", cfg);
+            self.set_status("This item cannot be played remotely.", cfg);
             return;
         }
         if self.is_live(cfg) {
@@ -2808,7 +2873,7 @@ impl AppState {
 
     fn enqueue_track(&mut self, tr: TrackInfo, cfg: &ApiConfig, now_ms: i64) {
         if tr.uri.trim().is_empty() {
-            self.set_status("Track has no queueable Spotify URI.", cfg);
+            self.set_status("This song cannot be added to the queue.", cfg);
             return;
         }
         if self.is_live(cfg) {
@@ -2879,7 +2944,7 @@ impl AppState {
 
     fn complete_pkce_exchange(&mut self, pasted: &str, cfg: &ApiConfig, now_ms: i64) {
         let Some(pkce) = self.pkce.clone() else {
-            self.set_error("No active PKCE session — tap PKCE QR Sign-In again.".into(), cfg);
+            self.set_error("Sign-in session expired — tap Sign in on Phone again.".into(), cfg);
             return;
         };
         let (code, maybe_state) = match extract_oauth_code(pasted) {
@@ -2891,7 +2956,7 @@ impl AppState {
         };
         if let Some(st) = maybe_state {
             if !pkce.state.is_empty() && st != pkce.state {
-                self.set_error("OAuth state mismatch — start a fresh PKCE sign-in.".into(), cfg);
+                self.set_error("Sign-in link mismatch — please start sign-in again.".into(), cfg);
                 return;
             }
         }
@@ -2904,11 +2969,12 @@ impl AppState {
         match res {
             Ok(()) => {
                 self.qr_handoff_open = false;
+                self.phone_qr_open = false;
                 self.pkce = None;
                 self.demo_mode = false;
                 self.sync_live_dashboard(cfg, now_ms);
                 if self.last_error.is_empty() {
-                    self.set_status("Connected via Spotify OAuth2 PKCE!", cfg);
+                    self.set_status("Connected to Spotify!", cfg);
                 }
                 self.sync_input_target();
             }

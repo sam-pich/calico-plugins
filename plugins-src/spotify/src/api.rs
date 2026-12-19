@@ -185,19 +185,19 @@ impl<'a> SpotifyClient<'a> {
 
     fn map_http_error(&self, status: u16, body: &str, err: Option<&str>) -> String {
         let msg = match status {
-            0 => err.unwrap_or("Network request failed").to_string(),
-            401 => "Unauthorized (401) — reconnect in Setup or check Spotify token.".into(),
+            0 => err.unwrap_or("Could not reach Spotify — check your Wi-Fi connection.").to_string(),
+            401 => "Please sign in to Spotify again in Account.".into(),
             403 => {
                 if body.to_ascii_lowercase().contains("premium") {
-                    "Spotify Premium required for playback control (403).".into()
+                    "Spotify Premium required for playback control.".into()
                 } else {
-                    "Access denied (403) — check OAuth scopes or Premium plan.".into()
+                    "Spotify couldn't complete that action — check your plan or sign in again.".into()
                 }
             }
-            404 => "No active Spotify device found (404) — open Spotify or pick a device.".into(),
-            429 => "Rate limited by Spotify (429) — please wait a few seconds and retry.".into(),
-            500..=599 => format!("Spotify server error ({status}) — try again shortly."),
-            _ => format!("HTTP {status} from Spotify"),
+            404 => "No active Spotify device found — open Spotify on your phone or speaker.".into(),
+            429 => "Rate limited by Spotify — please wait a moment and retry.".into(),
+            500..=599 => "Spotify is temporarily unavailable — try again shortly.".into(),
+            _ => format!("Spotify couldn't respond right now ({status}) — please try again."),
         };
         self.redact(&msg)
     }
@@ -210,7 +210,7 @@ impl<'a> SpotifyClient<'a> {
         redirect_uri: &str,
     ) -> Result<(), String> {
         if self.cfg.client_id.trim().is_empty() {
-            return Err("Set Spotify Client ID in Config first.".into());
+            return Err("Connect your Spotify App ID in Account first.".into());
         }
         let mut form = format!(
             "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
@@ -231,10 +231,10 @@ impl<'a> SpotifyClient<'a> {
         self.sync_cache_fingerprint();
         let refresh = self.active_refresh_token();
         if refresh.is_empty() {
-            return Err("No refresh token configured.".into());
+            return Err("Your Spotify sign-in expired — please sign in again.".into());
         }
         if self.cfg.client_id.trim().is_empty() {
-            return Err("Client ID required for token refresh.".into());
+            return Err("Your Spotify App ID is missing — open Account to reconnect.".into());
         }
         let mut form = format!(
             "grant_type=refresh_token&refresh_token={}&client_id={}",
@@ -271,12 +271,12 @@ impl<'a> SpotifyClient<'a> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if !err_code.is_empty() || !err_desc.is_empty() {
-                    let detail = if err_desc.is_empty() {
-                        format!("OAuth token error ({}): {err_code}", resp.status)
-                    } else if err_code.is_empty() {
-                        format!("OAuth token error ({}): {err_desc}", resp.status)
+                    let detail = if err_code == "invalid_grant" {
+                        "Your Spotify sign-in expired — please sign in again.".into()
+                    } else if !err_desc.is_empty() {
+                        format!("Could not complete sign-in: {err_desc}")
                     } else {
-                        format!("OAuth token error ({}): {err_code} — {err_desc}", resp.status)
+                        "Could not complete sign-in — please try again.".into()
                     };
                     return Err(self.redact(&detail));
                 }
@@ -284,12 +284,12 @@ impl<'a> SpotifyClient<'a> {
             return Err(self.map_http_error(resp.status, &resp.body, resp.error.as_deref()));
         }
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed JSON from token endpoint.".to_string())?;
+            .map_err(|_| "Could not read Spotify's sign-in response — please try again.".to_string())?;
         let access = val
             .get("access_token")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Token response missing access_token.".to_string())?;
+            .ok_or_else(|| "Spotify didn't finish signing you in — please try again.".to_string())?;
         let expires_in = val
             .get("expires_in")
             .and_then(|v| v.as_i64())
@@ -331,7 +331,7 @@ impl<'a> SpotifyClient<'a> {
             }
         }
         if token.is_empty() {
-            return Err("No Spotify access token configured — open Setup.".into());
+            return Err("Sign in to Spotify in Account to control playback.".into());
         }
 
         // Always send Content-Length: 0 on empty PUT/POST/DELETE requests.
@@ -386,7 +386,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_me(&mut self) -> Result<UserProfile, String> {
         let resp = self.request("GET", "/v1/me", None)?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed /v1/me JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read Spotify's response — please try again.".to_string())?;
         Ok(UserProfile {
             id: val.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             display_name: val
@@ -415,7 +415,7 @@ impl<'a> SpotifyClient<'a> {
             return Ok(None);
         }
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed /v1/me/player JSON.".to_string())?;
+            .map_err(|_| "Could not read Spotify's response — please try again.".to_string())?;
         let is_playing = val
             .get("is_playing")
             .and_then(|v| v.as_bool())
@@ -452,7 +452,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed audio-features JSON.".to_string())?;
+            .map_err(|_| "Could not read track details.".to_string())?;
         Ok(AudioFeatures {
             tempo: val.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
             key: val.get("key").and_then(|v| v.as_i64()).unwrap_or(-1) as i8,
@@ -545,7 +545,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_devices(&mut self) -> Result<Vec<ConnectDevice>, String> {
         let resp = self.request("GET", "/v1/me/player/devices", None)?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed devices JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read devices list.".to_string())?;
         let devices = val
             .get("devices")
             .and_then(|v| v.as_array())
@@ -565,7 +565,7 @@ impl<'a> SpotifyClient<'a> {
             return Ok((None, Vec::new()));
         }
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed queue JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read queue.".to_string())?;
         let current = val.get("currently_playing").and_then(parse_item_as_track);
         let items = val
             .get("queue")
@@ -592,7 +592,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_recently_played(&mut self) -> Result<Vec<RecentItem>, String> {
         let resp = self.request("GET", "/v1/me/player/recently-played?limit=25", None)?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed recently-played JSON.".to_string())?;
+            .map_err(|_| "Could not read recent songs.".to_string())?;
         let items = val
             .get("items")
             .and_then(|v| v.as_array())
@@ -620,7 +620,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed tracks/contains JSON.".to_string())?;
+            .map_err(|_| "Could not check saved status.".to_string())?;
         Ok(val
             .as_array()
             .and_then(|a| a.first())
@@ -649,7 +649,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_liked_tracks(&mut self, offset: usize) -> Result<(Vec<TrackInfo>, usize), String> {
         let resp = self.request("GET", &format!("/v1/me/tracks?limit=20&offset={offset}"), None)?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed /v1/me/tracks JSON.".to_string())?;
+            .map_err(|_| "Could not read liked songs.".to_string())?;
         let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let tracks = val
             .get("items")
@@ -670,7 +670,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed playlists JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read playlists.".to_string())?;
         let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let items = val
             .get("items")
@@ -690,7 +690,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed playlist tracks JSON.".to_string())?;
+            .map_err(|_| "Could not read playlist tracks.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -715,7 +715,7 @@ impl<'a> SpotifyClient<'a> {
             Some(body),
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed create playlist JSON.".to_string())?;
+            .map_err(|_| "Could not create playlist.".to_string())?;
         parse_playlist(&val).ok_or_else(|| "Playlist response missing id.".into())
     }
 
@@ -735,7 +735,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_saved_albums(&mut self) -> Result<Vec<AlbumSummary>, String> {
         let resp = self.request("GET", "/v1/me/albums?limit=20", None)?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed albums JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read albums.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -754,7 +754,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed album tracks JSON.".to_string())?;
+            .map_err(|_| "Could not read album tracks.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -775,7 +775,7 @@ impl<'a> SpotifyClient<'a> {
     pub fn get_saved_shows(&mut self) -> Result<Vec<PodcastShow>, String> {
         let resp = self.request("GET", "/v1/me/shows?limit=20", None)?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed shows JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read shows.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -798,7 +798,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed episodes JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read episodes.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -813,7 +813,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed top tracks JSON.".to_string())?;
+            .map_err(|_| "Could not read top tracks.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -828,7 +828,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed top artists JSON.".to_string())?;
+            .map_err(|_| "Could not read top artists.".to_string())?;
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
@@ -854,7 +854,7 @@ impl<'a> SpotifyClient<'a> {
             None,
         )?;
         let val: serde_json::Value = serde_json::from_str(&resp.body)
-            .map_err(|_| "Malformed recommendations JSON.".to_string())?;
+            .map_err(|_| "Could not read recommendations.".to_string())?;
         Ok(val
             .get("tracks")
             .and_then(|v| v.as_array())
@@ -875,7 +875,7 @@ impl<'a> SpotifyClient<'a> {
         );
         let resp = self.request("GET", &path, None)?;
         let val: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|_| "Malformed search JSON.".to_string())?;
+            serde_json::from_str(&resp.body).map_err(|_| "Could not read search results.".to_string())?;
         let mut res = SearchResults::default();
         if let Some(arr) = val.pointer("/tracks/items").and_then(|v| v.as_array()) {
             res.tracks = arr.iter().filter_map(parse_item_as_track).collect();
@@ -920,7 +920,7 @@ impl<'a> SpotifyClient<'a> {
             return Ok(None);
         }
         if !(200..300).contains(&resp.status) {
-            return Err(format!("LRCLIB HTTP {}", resp.status));
+            return Err("Lyrics service is temporarily unavailable.".into());
         }
         Ok(parse_lrclib_response(
             &track.id,

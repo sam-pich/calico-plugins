@@ -1,7 +1,7 @@
 id = "calico.spotify"
 name = "Spotify"
-version = "0.1.0"
-description = "Spotify playback studio & library explorer for E-Ink: vinyl deck, synced LRCLIB lyrics, Connect devices, queue, playlists, podcasts, top tracks, radio, reading moods, sleep timer, OAuth2 PKCE QR handoff, and offline demo mode."
+version = "0.2.0"
+description = "Calm E-Ink Spotify player for Kindle: Now Playing sleeve deck, synced lyrics, playlists, saved songs, albums, podcasts, search, reading moods, queue, speaker switching, sleep timer, one-scan phone sign-in, and offline Demo Preview."
 author = "Calico"
 kind = "app"
 min_calico_api = 1
@@ -20,45 +20,45 @@ ui_screen = true
 
 [[permissions.secrets]]
 key = "access_token"
-label = "Spotify Access Token"
-description = "OAuth bearer token for Spotify Web API requests (optional when using refresh token or PKCE)."
+label = "Account Session"
+description = "Filled automatically by Phone Sign-In. Leave blank unless setting up manually."
 
 [[permissions.secrets]]
 key = "refresh_token"
-label = "Spotify Refresh Token"
-description = "OAuth refresh token used with Client ID to renew expired access tokens automatically."
+label = "Auto-Renew Sign-In"
+description = "Keeps your account signed in automatically. Filled by Phone Sign-In."
 
 [[permissions.secrets]]
 key = "client_secret"
-label = "Spotify Client Secret (Optional)"
-description = "Optional confidential-app secret sent only during token refresh or authorization code exchange."
+label = "Optional App Key"
+description = "Not needed for Phone Sign-In. Leave blank unless your custom app requires it."
 
 [[permissions.config_fields]]
 key = "client_id"
-label = "Spotify Client ID"
-description = "Client ID from your Spotify Developer Dashboard app (required for PKCE QR sign-in and token refresh)."
+label = "Spotify App ID"
+description = "Used once when connecting your personal Spotify app via Phone Sign-In."
 default_value = ""
 
 [[permissions.config_fields]]
 key = "redirect_uri"
-label = "OAuth Redirect URI"
-description = "Redirect URI registered in your Spotify app for PKCE sign-in."
+label = "Return Web Address"
+description = "Leave at the default unless you host your own sign-in helper page."
 default_value = "http://127.0.0.1:8888/callback"
 
 [[permissions.config_fields]]
 key = "api_base_url"
-label = "Custom Spotify Bridge URL (Optional)"
-description = "Optional self-hosted proxy or local mock base URL (leave blank for https://api.spotify.com)."
+label = "Custom Music Server (Optional)"
+description = "Leave blank to connect directly to Spotify."
 default_value = ""
 
 [[permissions.config_fields]]
 key = "lyrics_base_url"
-label = "Custom Lyrics URL (Optional)"
-description = "Optional LRCLIB-compatible base URL (leave blank for https://lrclib.net)."
+label = "Custom Lyrics Server (Optional)"
+description = "Leave blank for standard synced lyrics."
 default_value = ""
 
 [[permissions.config_fields]]
 key = "default_market"
-label = "Market Region"
-description = "Two-letter ISO 3166-1 country code for search and catalog queries."
+label = "Region"
+description = "Two-letter country code for music search (for example US, GB, or DE)."
 default_value = "US"

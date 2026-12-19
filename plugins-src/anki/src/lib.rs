@@ -214,6 +214,7 @@ enum PluginEvent {
 
 fn dispatch_event(event: PluginEvent) -> Vec<u8> {
     let now_ms = now_epoch_ms();
+    let cfg_email = get_config("ankiweb_email");
     let cfg_url = get_config("ankiconnect_url");
     let cfg_filter = get_config("sync_deck_filter");
     let cfg_sched = get_config("default_scheduler");
@@ -244,27 +245,99 @@ fn dispatch_event(event: PluginEvent) -> Vec<u8> {
             *guard = Some(rt);
         }
 
-        let rt = guard.as_mut().expect("runtime initialized");
         let dirty = match event {
             PluginEvent::Init => {
+                let rt = guard.as_mut().expect("runtime initialized");
                 rt.apply_host_config(&cfg_sched, &cfg_ret);
                 rt.ensure_daily_rollover(now_ms / 1000);
                 initial_seed_save
             }
             PluginEvent::ConfigChanged => {
-                rt.apply_host_config(&cfg_sched, &cfg_ret);
-                true
+                let (prev_screen, prev_sync_epoch, prev_sync_status, prev_last_url) = {
+                    let prev = guard.as_ref().expect("runtime initialized");
+                    (
+                        prev.screen.clone(),
+                        prev.meta.sync.last_sync_epoch,
+                        prev.meta.sync.last_status.clone(),
+                        prev.meta.sync.last_configured_url.clone(),
+                    )
+                };
+                // Reload KV so decks imported directly by the host (AnkiWeb / .apkg)
+                // appear immediately instead of being overwritten by a warm session cache.
+                let loaded = load_collection(kv_get);
+                let host_imported = (loaded.meta.sync.last_sync_epoch != prev_sync_epoch
+                    || loaded.meta.sync.last_status != prev_sync_status)
+                    && (loaded.meta.sync.last_status.starts_with("Synced ")
+                        || loaded.meta.sync.last_status.starts_with("Imported "));
+                let mut rt = AnkiRuntime::from_loaded(
+                    loaded.meta,
+                    loaded.notes,
+                    loaded.cards,
+                    loaded.revlog,
+                    loaded.outbox,
+                    now_ms,
+                );
+                if !loaded.warnings.is_empty() {
+                    rt.banner = Some(loaded.warnings.join(" · "));
+                }
+                rt.screen = if host_imported && prev_screen == model::Screen::Study {
+                    model::Screen::Decks
+                } else {
+                    prev_screen
+                };
+                rt.meta.sync.qr_visible = false;
+                let changed_dirty = if host_imported {
+                    rt.apply_host_config(&cfg_sched, &cfg_ret);
+                    rt.meta.sync.last_error = None;
+                    rt.meta.sync.last_configured_url = cfg_url.trim().to_string();
+                    let count = if rt.meta.sync.last_pulled_cards > 0 {
+                        rt.meta.sync.last_pulled_cards
+                    } else {
+                        rt.cards.len()
+                    };
+                    let msg = if rt.meta.sync.last_status.contains("AnkiWeb") {
+                        format!("Synced {count} cards from AnkiWeb!")
+                    } else if rt.meta.sync.last_status.contains(".apkg") {
+                        format!("Imported {count} cards from .apkg!")
+                    } else {
+                        rt.meta.sync.last_status.clone()
+                    };
+                    rt.banner = Some(msg);
+                    true
+                } else {
+                    if rt.meta.sync.last_configured_url.is_empty() && !prev_last_url.is_empty() {
+                        rt.meta.sync.last_configured_url = prev_last_url;
+                    }
+                    rt.handle_config_changed(
+                        &cfg_sched,
+                        &cfg_ret,
+                        &cfg_url,
+                        &secret_key,
+                        &cfg_filter,
+                        now_ms,
+                        http_fetch,
+                    )
+                };
+                *guard = Some(rt);
+                changed_dirty
             }
-            PluginEvent::Action { id } => rt.handle_action(
-                &id,
-                now_ms,
-                &cfg_url,
-                &secret_key,
-                &cfg_filter,
-                http_fetch,
-            ),
-            PluginEvent::SearchSubmit { query } => rt.handle_search_submit(query, now_ms),
+            PluginEvent::Action { id } => {
+                let rt = guard.as_mut().expect("runtime initialized");
+                rt.handle_action(
+                    &id,
+                    now_ms,
+                    &cfg_url,
+                    &secret_key,
+                    &cfg_filter,
+                    http_fetch,
+                )
+            }
+            PluginEvent::SearchSubmit { query } => {
+                let rt = guard.as_mut().expect("runtime initialized");
+                rt.handle_search_submit(query, now_ms)
+            }
             PluginEvent::PageChange { page } => {
+                let rt = guard.as_mut().expect("runtime initialized");
                 match rt.screen {
                     model::Screen::Decks => rt.deck_page = page,
                     model::Screen::Browser => rt.browser_page = page,
@@ -273,6 +346,7 @@ fn dispatch_event(event: PluginEvent) -> Vec<u8> {
                 false
             }
             PluginEvent::CanvasTap { x, y } => {
+                let rt = guard.as_mut().expect("runtime initialized");
                 // Fallback tap anywhere on flashcard body reveals answer if not yet shown
                 if rt.screen == model::Screen::Study
                     && rt.study_overlay == model::StudyOverlay::None
@@ -286,6 +360,7 @@ fn dispatch_event(event: PluginEvent) -> Vec<u8> {
             }
         };
 
+        let rt = guard.as_mut().expect("runtime initialized");
         if dirty || initial_seed_save {
             match save_all(
                 &mut rt.meta,
@@ -308,7 +383,14 @@ fn dispatch_event(event: PluginEvent) -> Vec<u8> {
             }
         }
 
-        let view = render_screen(rt, now_ms, &cfg_url, !secret_key.trim().is_empty(), &cfg_filter);
+        let view = render_screen(
+            rt,
+            now_ms,
+            &cfg_email,
+            &cfg_url,
+            !secret_key.trim().is_empty(),
+            &cfg_filter,
+        );
         serde_json::to_vec(&view).unwrap_or_else(|_| b"{}".to_vec())
     })
 }

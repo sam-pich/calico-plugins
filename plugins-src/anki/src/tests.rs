@@ -615,28 +615,34 @@ fn audit_every_screen_and_overlay_layout_invariants() {
     let mut rt = new_seeded_rt();
 
     // 1. Deck Tree Browser
-    audit_view_invariants("01_decks", &render_screen(&rt, NOW_MS, "", false, ""));
+    let decks_view = render_screen(&rt, NOW_MS, "", "", false, "");
+    assert!(
+        serde_json::to_string(&decks_view)
+            .unwrap()
+            .contains(&format!("Anki v{}", env!("CARGO_PKG_VERSION")))
+    );
+    audit_view_invariants("01_decks", &decks_view);
 
     // 1b. Deck Tree with New Deck modal
     rt.new_deck_modal = true;
     rt.input_target = InputTarget::NewDeckName;
-    audit_view_invariants("01b_decks_new_modal", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("01b_decks_new_modal", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.new_deck_modal = false;
 
     // 2. Study (Basic front & back)
     rt.start_study_deck("Japanese::JLPT N5::Vocab", NOW_MS);
-    audit_view_invariants("02a_study_front_jp", &render_screen(&rt, NOW_MS + 4_000, "", false, ""));
+    audit_view_invariants("02a_study_front_jp", &render_screen(&rt, NOW_MS + 4_000, "", "", false, ""));
     rt.hints_revealed = true;
     rt.answer_revealed = true;
-    audit_view_invariants("02b_study_back_jp", &render_screen(&rt, NOW_MS + 6_000, "", false, ""));
+    audit_view_invariants("02b_study_back_jp", &render_screen(&rt, NOW_MS + 6_000, "", "", false, ""));
 
     // 2c. Study Flag Picker overlay
     rt.study_overlay = StudyOverlay::FlagPicker;
-    audit_view_invariants("02c_study_flags", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("02c_study_flags", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 2d. Study Card Info overlay
     rt.study_overlay = StudyOverlay::CardInfo;
-    audit_view_invariants("02d_study_info", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("02d_study_info", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.study_overlay = StudyOverlay::None;
 
     // 2e. Study Type-In front & diff back
@@ -647,61 +653,71 @@ fn audit_every_screen_and_overlay_layout_invariants() {
         .unwrap()
         .id;
     rt.start_custom_study("Type Test", vec![type_cid], false, NOW_MS);
-    audit_view_invariants("02e_study_typein_front", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("02e_study_typein_front", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.typed_answer = "SndX".into();
     rt.answer_revealed = true;
-    audit_view_invariants("02f_study_typein_diff", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("02f_study_typein_diff", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 3. Finished screen
     rt.screen = Screen::Finished;
     rt.session.studied = 12;
     rt.session.passed = 10;
-    audit_view_invariants("03_finished", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("03_finished", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 4. Custom Study
     rt.screen = Screen::CustomStudy;
     rt.banner = Some("Test banner".into());
-    audit_view_invariants("04_custom", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("04_custom", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 5. Browser & Inspector
     rt.screen = Screen::Browser;
-    audit_view_invariants("05a_browser", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("05a_browser", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.selected_browser_card_id = Some(rt.cards[0].id);
     rt.browser_show_inspector = true;
-    audit_view_invariants("05b_browser_inspector", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("05b_browser_inspector", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.browser_show_inspector = false;
 
     // 6. Note Editor (New & Edit)
     rt.open_new_note(Some("CS::Rust & Systems"));
     rt.note_draft.front = "Sample {{c1::cloze}}".into();
-    audit_view_invariants("06a_editor_new", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("06a_editor_new", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.note_draft.editing_note_id = Some(rt.notes[0].id);
     rt.note_draft.focused_field = 2;
-    audit_view_invariants("06b_editor_edit", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("06b_editor_edit", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 7. Deck Options & Delete Confirm
     rt.screen = Screen::DeckOptions;
     rt.options_deck_name = "World::Capitals".into();
-    audit_view_invariants("07a_deck_options", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("07a_deck_options", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.pending_delete_deck = true;
-    audit_view_invariants("07b_deck_options_del", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("07b_deck_options_del", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.pending_delete_deck = false;
 
     // 8. Statistics Dashboard
     rt.screen = Screen::Stats;
-    audit_view_invariants("08_stats", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("08_stats", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 9. Import
     rt.screen = Screen::Import;
-    audit_view_invariants("09_import", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("09_import", &render_screen(&rt, NOW_MS, "", "", false, ""));
 
     // 10. Setup (MUST be full_canvas: false + native qr_handoff!)
     rt.screen = Screen::Setup;
     rt.meta.sync.qr_visible = true;
-    let setup_view = render_screen(&rt, NOW_MS, "http://192.168.1.50:8765", true, "");
+    let setup_view = render_screen(
+        &rt,
+        NOW_MS,
+        "alice@example.com",
+        "http://192.168.1.50:8765",
+        true,
+        "",
+    );
     assert!(!setup_view.full_canvas, "Setup MUST be full_canvas: false!");
-    assert!(setup_view.qr_handoff.is_some());
+    let qr = setup_view.qr_handoff.as_ref().unwrap();
+    assert_eq!(qr.url, "calico://anki-signin");
+    assert_eq!(qr.title, "Connect Anki on Phone");
     assert!(!serde_json::to_string(&setup_view).unwrap().contains("secret"));
+    assert!(setup_view.items[0].subtitle.contains("alice@example.com"));
     audit_view_invariants("10_setup", &setup_view);
 }
 
@@ -850,18 +866,18 @@ fn empty_collection_and_banner_states_render_cleanly() {
     let mut rt = AnkiRuntime::from_loaded(meta, Vec::new(), Vec::new(), Vec::new(), Vec::new(), NOW_MS);
     rt.banner = Some("Empty state banner check".into());
 
-    audit_view_invariants("empty_decks", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("empty_decks", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.screen = Screen::Browser;
-    audit_view_invariants("empty_browser", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("empty_browser", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.screen = Screen::Stats;
     let stats = rt.compute_analytics(NOW_S);
     assert!(!stats.true_retention_pct.is_nan());
     assert!(!stats.avg_retrievability_pct.is_nan());
-    audit_view_invariants("empty_stats", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("empty_stats", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.screen = Screen::Import;
-    audit_view_invariants("empty_import", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("empty_import", &render_screen(&rt, NOW_MS, "", "", false, ""));
     rt.screen = Screen::NoteEditor;
-    audit_view_invariants("empty_editor_banner", &render_screen(&rt, NOW_MS, "", false, ""));
+    audit_view_invariants("empty_editor_banner", &render_screen(&rt, NOW_MS, "", "", false, ""));
 }
 
 #[test]
@@ -1111,4 +1127,200 @@ fn audit_round2_fsrs_early_review_undo_cram_leech_dedup_and_virtual_opts() {
         .filter(|o| matches!(o, OutboxOp::AddTags { tags, .. } if tags == "leech"))
         .count();
     assert_eq!(add_tag_ops, 0, "duplicate leech AddTags should not be queued");
+}
+
+#[test]
+fn v011_config_changed_updates_defaults_and_runs_handshake_sync() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut rt = new_seeded_rt();
+    // Seed a stale error to verify ConfigChanged clears it.
+    rt.meta.sync.last_error = Some("Old timeout".into());
+
+    // 1. Verify zero-jargon Setup UX: full_canvas: false, AnkiWeb Account FIRST, Phone QR primary, no jargon!
+    rt.screen = Screen::Setup;
+    let setup_view = render_screen(&rt, NOW_MS, "", "", false, "");
+    audit_view_invariants("v020_setup_unconfigured", &setup_view);
+    assert!(!setup_view.full_canvas);
+    assert_eq!(setup_view.subtitle.as_deref(), Some("AnkiWeb sign-in & .apkg import"));
+    assert_eq!(setup_view.items.len(), 4);
+    assert_eq!(setup_view.items[0].id, "ankiweb_account");
+    assert_eq!(setup_view.items[0].title, "AnkiWeb Account");
+    assert!(setup_view.items[0].subtitle.contains("Not signed in"));
+    assert_eq!(setup_view.actions[0].id, "setup:phone_qr");
+    assert_eq!(setup_view.actions[0].label, "Sign in / Import on Phone (QR)");
+    assert!(setup_view.actions[0].primary);
+    let setup_json = serde_json::to_string(&setup_view).unwrap();
+    for jargon in ["JSON-RPC", "AnkiConnect", "2055492159", "API key", "endpoint", "OAuth", "add-on"] {
+        assert!(!setup_json.contains(jargon), "Setup UI leaked jargon {jargon}: {setup_json}");
+    }
+
+    // 2. Simulate /anki-signin saving sm2, out-of-range retention (0.99 -> clamped to 0.97), and new URL.
+    let actions: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let act_c = actions.clone();
+    let dirty = rt.handle_config_changed(
+        "sm2",
+        "0.99",
+        "http://192.168.1.50:8765",
+        "secret_key_123",
+        "Japanese",
+        NOW_MS,
+        move |req| {
+            let body: serde_json::Value =
+                serde_json::from_str(req.body.as_deref().unwrap_or("{}")).unwrap();
+            let act = body["action"].as_str().unwrap_or("").to_string();
+            act_c.borrow_mut().push(act.clone());
+            let resp_body = match act.as_str() {
+                "version" => r#"{"result":6,"error":null}"#,
+                "deckNamesAndIds" => r#"{"result":{"Japanese":10},"error":null}"#,
+                "findCards" => r#"{"result":[],"error":null}"#,
+                _ => r#"{"result":null,"error":null}"#,
+            };
+            HttpResponse {
+                ok: true,
+                status: 200,
+                body: resp_body.into(),
+                error: None,
+            }
+        },
+    );
+    assert!(dirty);
+    assert_eq!(rt.meta.default_scheduler, SchedulerKind::Sm2);
+    assert!((rt.meta.default_retention - 0.97).abs() < 1e-9);
+    assert_eq!(rt.meta.sync.last_configured_url, "http://192.168.1.50:8765");
+    assert!(rt.meta.sync.last_error.is_none());
+    assert!(rt.meta.sync.last_sync_epoch.is_some());
+    assert!(
+        rt.banner
+            .as_deref()
+            .is_some_and(|b| b.starts_with("Desktop Sync connected — synced!")),
+        "unexpected banner: {:?}",
+        rt.banner
+    );
+    assert!(actions.borrow().contains(&"version".to_string()));
+    assert!(actions.borrow().contains(&"deckNamesAndIds".to_string()));
+
+    // 3. Changing only retention (same URL) updates clamped retention (0.50 -> 0.70) without redundant RPC.
+    let calls_before = actions.borrow().len();
+    let act_c2 = actions.clone();
+    rt.handle_config_changed(
+        "fsrs5",
+        "0.50",
+        "http://192.168.1.50:8765",
+        "secret_key_123",
+        "Japanese",
+        NOW_MS + 10_000,
+        move |_| {
+            act_c2.borrow_mut().push("unexpected".into());
+            HttpResponse::default()
+        },
+    );
+    assert_eq!(rt.meta.default_scheduler, SchedulerKind::Fsrs5);
+    assert!((rt.meta.default_retention - 0.70).abs() < 1e-9);
+    assert_eq!(actions.borrow().len(), calls_before);
+
+    // 4. Changing URL to unreachable endpoint sets actionable error without panicking.
+    rt.handle_config_changed(
+        "fsrs5",
+        "0.90",
+        "http://192.168.1.99:8765",
+        "",
+        "",
+        NOW_MS + 20_000,
+        |_| HttpResponse {
+            ok: false,
+            status: 0,
+            body: String::new(),
+            error: Some("connection refused".into()),
+        },
+    );
+    assert!(rt.meta.sync.last_error.is_some());
+    assert!(rt.banner.is_some());
+
+    // 5. Clearing URL clears stale error and notes offline starter decks cleanly.
+    rt.handle_config_changed("fsrs5", "0.90", "", "", "", NOW_MS + 30_000, |_| {
+        panic!("must not fetch when URL is cleared");
+    });
+    assert!(rt.meta.sync.last_error.is_none());
+    assert!(rt.banner.as_deref().is_some_and(|b| b.contains("offline")));
+
+    // 6. Verify backward-compatible deserialization of v0.1.0 SyncState without last_configured_url.
+    let old_json = r#"{"last_sync_epoch":null,"last_status":"","last_error":null,"cursor_offset":0,"qr_visible":false,"pending_reset_confirm":false,"last_pulled_cards":0,"last_pushed_ops":0}"#;
+    let parsed: crate::model::SyncState = serde_json::from_str(old_json).unwrap();
+    assert!(parsed.last_configured_url.is_empty());
+
+    // 7. Verify ConfigChanged reloads KV immediately when host imports AnkiWeb decks & shows banner.
+    crate::MOCK_KV.with(|m| m.borrow_mut().clear());
+    crate::MOCK_CONFIG.with(|m| m.borrow_mut().clear());
+    crate::CACHED_RT.with(|s| *s.borrow_mut() = None);
+    let _ = dispatch_event(PluginEvent::Init);
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "nav:setup".into(),
+    });
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "setup:phone_qr".into(),
+    });
+    // Simulate host writing an imported AnkiWeb collection directly into KV + setting ankiweb_email.
+    let mut imported_meta = crate::model::AppMeta {
+        seeded: true,
+        next_note_id: 2,
+        next_card_id: 2,
+        notes_chunks: 1,
+        cards_chunks: 1,
+        decks: vec![crate::model::DeckMeta::new("Spanish::Core", DeckOptions::default())],
+        ..crate::model::AppMeta::default()
+    };
+    imported_meta.sync.last_sync_epoch = Some((NOW_MS / 1000) + 50);
+    imported_meta.sync.last_pulled_cards = 1;
+    imported_meta.sync.last_status =
+        "Synced 1 cards across 1 decks from AnkiWeb (alice@example.com).".into();
+    let imported_note = Note {
+        id: 1,
+        note_type: NoteType::Basic,
+        deck: "Spanish::Core".into(),
+        front: "Gato".into(),
+        back: "Cat".into(),
+        extra: String::new(),
+        tags: vec![],
+        marked: false,
+        remote_note_id: Some(777),
+        created_epoch: NOW_MS / 1000,
+    };
+    let imported_card = Card {
+        remote_card_id: Some(888),
+        ..Card::new(1, 1, "Spanish::Core", 0, NOW_MS / 1000)
+    };
+    crate::MOCK_KV.with(|m| {
+        let mut map = m.borrow_mut();
+        map.insert(
+            crate::storage::KV_META_KEY.into(),
+            serde_json::to_string(&imported_meta).unwrap(),
+        );
+        map.insert(
+            format!("{}0", crate::storage::KV_NOTES_PREFIX),
+            serde_json::to_string(&vec![imported_note]).unwrap(),
+        );
+        map.insert(
+            format!("{}0", crate::storage::KV_CARDS_PREFIX),
+            serde_json::to_string(&vec![imported_card]).unwrap(),
+        );
+    });
+    crate::MOCK_CONFIG.with(|m| {
+        m.borrow_mut()
+            .insert("ankiweb_email".into(), "alice@example.com".into());
+    });
+    let after_bytes = dispatch_event(PluginEvent::ConfigChanged);
+    let after_view: serde_json::Value = serde_json::from_slice(&after_bytes).unwrap();
+    assert!(after_view["qr_handoff"].is_null());
+    assert_eq!(
+        after_view["status_banner"].as_str(),
+        Some("Synced 1 cards from AnkiWeb!")
+    );
+    crate::CACHED_RT.with(|s| {
+        let cached = s.borrow();
+        let cached_rt = cached.as_ref().unwrap();
+        assert_eq!(cached_rt.cards.len(), 1);
+        assert_eq!(cached_rt.meta.decks[0].name, "Spanish::Core");
+    });
 }

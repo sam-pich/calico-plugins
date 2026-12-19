@@ -212,26 +212,26 @@ pub fn build_authorize_url(
 pub fn extract_oauth_code(input: &str) -> Result<(String, Option<String>), String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Paste the redirect URL or authorization code first.".into());
+        return Err("Paste your Spotify sign-in link first.".into());
     }
     if let Some(err) = find_query_param(trimmed, "error") {
         if !err.is_empty() {
-            return Err(format!("Spotify authorization declined: {err}"));
+            return Err("Spotify sign-in was cancelled — please try again.".into());
         }
     }
     if let Some(code) = find_query_param(trimmed, "code") {
         if code.is_empty() {
-            return Err("Redirect URL contains an empty code parameter.".into());
+            return Err("That sign-in link is incomplete — please try again.".into());
         }
         let state = find_query_param(trimmed, "state");
         return Ok((code, state));
     }
     // Reject obvious URLs missing `code=`
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Err("Redirect URL is missing the ?code=... query parameter.".into());
+        return Err("That link didn't finish signing in — please copy the full page address.".into());
     }
     if trimmed.contains(char::is_whitespace) || trimmed.len() < 8 {
-        return Err("Input does not look like a valid Spotify authorization code.".into());
+        return Err("Please paste a valid Spotify sign-in link or code.".into());
     }
     Ok((trimmed.to_string(), None))
 }

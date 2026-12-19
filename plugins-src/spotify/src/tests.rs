@@ -9,7 +9,7 @@ use crate::lyrics::{active_line_index, parse_lrc, parse_lrclib_response, LyricsC
 use crate::state::{
     AppState, DrillKind, InputTarget, LibraryTab, QueueTab, RepeatMode, Screen, SearchFilter,
     SleepTimer, KV_LYRICS_KEY, KV_STATE_KEY, KV_TOKEN_KEY, PROGRESS_BAR_W, PROGRESS_BAR_X,
-    VOLUME_BAR_W, VOLUME_BAR_X,
+    PROGRESS_BAR_Y, VOLUME_BAR_W, VOLUME_BAR_X, VOLUME_BAR_Y,
 };
 use crate::{
     calico_alloc, calico_handle_event, calico_reset_scratch, dispatch_event, mock_host,
@@ -50,6 +50,30 @@ fn live_cfg() -> ApiConfig {
     }
 }
 
+const BANNED_USER_JARGON: &[&str] = &[
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "client_id",
+    "redirect_uri",
+    "pkce",
+    "s256",
+    "oauth",
+    "http 204",
+    "(204)",
+    "json",
+];
+
+fn assert_no_jargon(label: &str, text: &str) {
+    let lower = text.to_ascii_lowercase();
+    for term in BANNED_USER_JARGON {
+        assert!(
+            !lower.contains(term),
+            "{label}: banned developer jargon '{term}' found in user-facing text: {text}"
+        );
+    }
+}
+
 fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
     assert!(
         json_bytes.len() <= 1024 * 1024,
@@ -68,9 +92,44 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
         assert!(!raw.contains(sec), "{label}: secret leaked into rendered view!");
     }
 
+    // Check zero developer jargon in all user-facing screen strings!
+    for field in ["title", "subtitle", "status_banner"] {
+        if let Some(s) = val.get(field).and_then(|v| v.as_str()) {
+            assert_no_jargon(label, s);
+        }
+    }
+    if let Some(qr) = val.get("qr_handoff").filter(|v| v.is_object()) {
+        for field in ["title", "caption"] {
+            if let Some(s) = qr.get(field).and_then(|v| v.as_str()) {
+                assert_no_jargon(label, s);
+            }
+        }
+    }
+    if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+        for it in items {
+            for field in ["title", "subtitle", "badge", "primary_label", "secondary_label"] {
+                if let Some(s) = it.get(field).and_then(|v| v.as_str()) {
+                    assert_no_jargon(label, s);
+                }
+            }
+        }
+    }
+    if let Some(actions) = val.get("actions").and_then(|v| v.as_array()) {
+        for act in actions {
+            if let Some(s) = act.get("label").and_then(|v| v.as_str()) {
+                assert_no_jargon(label, s);
+            }
+        }
+    }
+
     if let Some(canvas) = val.get("canvas").filter(|c| !c.is_null()) {
         assert_eq!(canvas["width"].as_u64(), Some(u64::from(CANVAS_W)), "{label}: width");
         assert_eq!(canvas["height"].as_u64(), Some(u64::from(CANVAS_H)), "{label}: height");
+        assert_eq!(
+            canvas["anim_frames"].as_u64(),
+            Some(0),
+            "{label}: calm E-Ink requires anim_frames == 0 everywhere!"
+        );
         let cmds = canvas["commands"].as_array().expect("commands array");
         assert!(
             cmds.len() <= 2048,
@@ -80,10 +139,7 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
 
         let mut hits: Vec<(String, i64, i64, i64, i64)> = Vec::new();
         let valid_assets: BTreeSet<&str> = [
-            "vinyl.png",
-            "tonearm.png",
             "podcast.png",
-            "eq_bars.png",
             "icons.png",
             "icons_nav.png",
             "icons_light.png",
@@ -103,6 +159,9 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
                         x >= 0 && y >= 0 && w >= 0 && h >= 0 && x + w <= 1264 && y + h <= 1680,
                         "{label}: cmd #{ci} ({op}) out of bounds: x={x} y={y} w={w} h={h}"
                     );
+                    if let Some(t) = cmd.get("text").and_then(|v| v.as_str()) {
+                        assert_no_jargon(label, t);
+                    }
                 }
                 "line" => {
                     let x0 = cmd["x0"].as_i64().unwrap();
@@ -117,9 +176,30 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
                         "{label}: line #{ci} out of bounds"
                     );
                 }
+                "circle" => {
+                    let cx = cmd["cx"].as_i64().unwrap();
+                    let cy = cmd["cy"].as_i64().unwrap();
+                    let r = cmd["r"].as_i64().unwrap();
+                    assert!(
+                        (0..=1264).contains(&cx) && (0..=1680).contains(&cy) && r >= 0,
+                        "{label}: circle #{ci} out of bounds: {cx},{cy} r={r}"
+                    );
+                }
+                "polygon" => {
+                    let pts = cmd["points"].as_array().expect("polygon points");
+                    assert!(pts.len() >= 3, "{label}: polygon #{ci} needs >= 3 points");
+                    for pt in pts {
+                        let px = pt[0].as_i64().unwrap();
+                        let py = pt[1].as_i64().unwrap();
+                        assert!(
+                            (0..=1264).contains(&px) && (0..=1680).contains(&py),
+                            "{label}: polygon #{ci} point out of bounds: {px},{py}"
+                        );
+                    }
+                }
                 "blit_asset" => {
                     let asset = cmd["asset"].as_str().unwrap();
-                    assert!(valid_assets.contains(asset), "{label}: unknown asset {asset}");
+                    assert!(valid_assets.contains(asset), "{label}: scratchy/unknown asset {asset}");
                     let dx = cmd["dst_x"].as_i64().unwrap();
                     let dy = cmd["dst_y"].as_i64().unwrap();
                     let dw = cmd["dst_w"].as_i64().unwrap_or(0);
@@ -411,7 +491,7 @@ fn http_error_codes_403_404_429_and_malformed_json_graceful() {
         ..Default::default()
     });
     let vbad = audit_view_json("err_bad_json", &dispatch_event(PluginEvent::Action { id: "sync_now".into() }));
-    assert!(serde_json::to_string(&vbad).unwrap().contains("Malformed"));
+    assert!(serde_json::to_string(&vbad).unwrap().contains("Could not read"));
 }
 
 #[test]
@@ -444,11 +524,11 @@ fn sleep_timer_expiry_auto_pauses_and_canvas_tap_maps_seek_and_volume() {
 
     // CanvasTap midpoint seek on progress bar
     let dur = st.current_track.as_ref().unwrap().duration_ms;
-    st.handle_canvas_tap(PROGRESS_BAR_X + PROGRESS_BAR_W / 2, 766, &cfg, 20_000);
+    st.handle_canvas_tap(PROGRESS_BAR_X + PROGRESS_BAR_W / 2, PROGRESS_BAR_Y + 4, &cfg, 20_000);
     assert!((st.progress_ms as i64 - (dur / 2) as i64).abs() < 1000);
 
     // CanvasTap 75% volume bar
-    st.handle_canvas_tap(VOLUME_BAR_X + (VOLUME_BAR_W * 3) / 4, 1226, &cfg, 20_000);
+    st.handle_canvas_tap(VOLUME_BAR_X + (VOLUME_BAR_W * 3) / 4, VOLUME_BAR_Y + 4, &cfg, 20_000);
     assert!((st.volume_percent as i16 - 75).abs() <= 1);
 }
 
@@ -803,9 +883,11 @@ fn pkce_qr_roundtrip_state_check_and_track_end_sleep_timer() {
             let w = cmd["w"].as_i64().unwrap();
             let h = cmd["h"].as_i64().unwrap();
             let px = i64::from(PROGRESS_BAR_X + PROGRESS_BAR_W / 2);
+            let py = i64::from(PROGRESS_BAR_Y + 4);
             let vx = i64::from(VOLUME_BAR_X + VOLUME_BAR_W / 2);
-            assert!(!(px >= x && px < x + w && 766 >= y && 766 < y + h), "progress bar blocked by {}", cmd["id"]);
-            assert!(!(vx >= x && vx < x + w && 1226 >= y && 1226 < y + h), "volume bar blocked by {}", cmd["id"]);
+            let vy = i64::from(VOLUME_BAR_Y + 4);
+            assert!(!(px >= x && px < x + w && py >= y && py < y + h), "progress bar blocked by {}", cmd["id"]);
+            assert!(!(vx >= x && vx < x + w && vy >= y && vy < y + h), "volume bar blocked by {}", cmd["id"]);
         }
     }
 }
@@ -942,7 +1024,7 @@ fn audit_round2_regressions_utf8_oauth_pagination_bounds_and_ux() {
     token_hits.set(0);
     let mut c = crate::api::SpotifyClient::new(&cfg, &mut st.token_cache, 100_000);
     let err = c.refresh_access_token().unwrap_err();
-    assert!(err.contains("invalid_grant") && err.contains("Refresh token expired"));
+    assert!(err.contains("expired") && err.contains("sign in again"));
     assert_eq!(token_hits.get(), 1);
 
     // Demo zero-hit search returns empty (no fabricated fallback!)
@@ -1011,4 +1093,153 @@ fn audit_round2_regressions_utf8_oauth_pagination_bounds_and_ux() {
     let _ = calico_alloc(300_000);
     calico_reset_scratch();
     SCRATCH.with(|c| assert!(c.borrow().capacity() <= 65_536));
+}
+
+#[test]
+fn v020_calm_eink_zero_jargon_and_phone_qr_handoff() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // 1. Verify Cargo.toml / plugin.toml parity (0.2.0), <= 280B description, zero jargon labels/descriptions,
+    //    and retired scratchy PNGs removed from assets/.
+    let cargo_txt = include_str!("../Cargo.toml");
+    let plugin_txt = include_str!("../plugin.toml");
+    assert!(cargo_txt.contains("version = \"0.2.0\""));
+    assert!(plugin_txt.contains("version = \"0.2.0\""));
+    for line in plugin_txt.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("description = \"") {
+            let desc = rest.trim_end_matches('"');
+            assert!(desc.len() <= 280, "description > 280B: {}", desc.len());
+            assert_no_jargon("plugin.toml description", desc);
+        }
+        if let Some(rest) = t.strip_prefix("label = \"") {
+            let lbl = rest.trim_end_matches('"');
+            assert_no_jargon("plugin.toml label", lbl);
+        }
+    }
+    let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    for retired in ["vinyl.png", "tonearm.png", "eq_bars.png"] {
+        assert!(!assets_dir.join(retired).exists(), "retired scratchy asset still present: {retired}");
+    }
+
+    setup_mock();
+    let me_hits = Rc::new(Cell::new(0usize));
+    let player_hits = Rc::new(Cell::new(0usize));
+    let me_c = me_hits.clone();
+    let pl_c = player_hits.clone();
+    mock_host::set_http_handler(move |req| {
+        if req.url.ends_with("/v1/me") {
+            me_c.set(me_c.get() + 1);
+            HttpResp {
+                ok: true,
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: r#"{"id":"u_live","display_name":"Ada Lovelace","product":"premium","country":"GB"}"#.into(),
+                error: None,
+            }
+        } else if req.url.contains("/v1/me/player") {
+            pl_c.set(pl_c.get() + 1);
+            HttpResp {
+                ok: true,
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: r#"{"is_playing":true,"progress_ms":12000,"shuffle_state":false,"repeat_state":"off","device":{"id":"d1","name":"Desk Speaker","type":"Speaker","is_active":true,"is_restricted":false,"volume_percent":60},"item":{"id":"t_live","uri":"spotify:track:t_live","name":"Live Track","duration_ms":180000,"artists":[{"name":"Live Artist"}],"album":{"name":"Live LP"}}}"#.into(),
+                error: None,
+            }
+        } else if req.url.contains("/v1/me/tracks/contains") {
+            HttpResp {
+                ok: true,
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: "[true]".into(),
+                error: None,
+            }
+        } else if req.url.contains("/v1/audio-features/") {
+            HttpResp {
+                ok: true,
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: r#"{"tempo":118.0,"energy":0.6,"valence":0.7,"danceability":0.5}"#.into(),
+                error: None,
+            }
+        } else {
+            HttpResp {
+                ok: false,
+                status: 404,
+                content_type: None,
+                body: String::new(),
+                error: None,
+            }
+        }
+    });
+
+    // 2. Unconfigured Demo Preview -> Account screen puts zero-jargon Phone QR FIRST!
+    mock_host::CONFIG.with(|m| {
+        let mut map = m.borrow_mut();
+        map.insert("client_id".into(), "cid_abc".into());
+        map.insert("redirect_uri".into(), "http://127.0.0.1:8888/callback".into());
+        map.insert("api_base_url".into(), "http://127.0.0.1:9999".into());
+    });
+    let init_bytes = dispatch_event(PluginEvent::Init);
+    let init_view = audit_view_json("v020_init_demo", &init_bytes);
+    assert_eq!(init_view["canvas"]["anim_frames"].as_u64(), Some(0));
+
+    let setup_bytes = dispatch_event(PluginEvent::Action { id: "nav:setup".into() });
+    let setup_view = audit_view_json("v020_setup_signed_out", &setup_bytes);
+    assert_eq!(setup_view["full_canvas"].as_bool(), Some(false));
+    let items = setup_view["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["title"].as_str(), Some("Sign in with your phone"));
+    assert_eq!(items[1]["title"].as_str(), Some("Demo Preview"));
+    assert_eq!(items[2]["title"].as_str(), Some("App Settings"));
+    assert_eq!(items[2]["badge"].as_str(), Some("1 lyric saved"));
+    let actions = setup_view["actions"].as_array().unwrap();
+    assert_eq!(actions[0]["id"].as_str(), Some("auth:phone_qr"));
+    assert_eq!(actions[0]["label"].as_str(), Some("Sign in on Phone (QR)"));
+
+    // 3. Tapping `auth:phone_qr` returns `calico://spotify-signin` QR with zero search bar & zero jargon.
+    let qr_bytes = dispatch_event(PluginEvent::Action { id: "auth:phone_qr".into() });
+    let qr_view = audit_view_json("v020_phone_qr", &qr_bytes);
+    assert_eq!(qr_view["full_canvas"].as_bool(), Some(false));
+    assert!(qr_view["search_bar"].is_null(), "1-scan phone QR must not show confusing paste box");
+    assert_eq!(qr_view["qr_handoff"]["title"].as_str(), Some("Sign in to Spotify"));
+    assert_eq!(qr_view["qr_handoff"]["url"].as_str(), Some("calico://spotify-signin"));
+    assert_eq!(qr_view["qr_handoff"]["dismiss_action"].as_str(), Some("auth:dismiss_qr"));
+
+    // Dismiss closes cleanly
+    let dismissed = audit_view_json(
+        "v020_phone_qr_dismissed",
+        &dispatch_event(PluginEvent::Action { id: "auth:dismiss_qr".into() }),
+    );
+    assert!(dismissed["qr_handoff"].is_null());
+
+    // 4. Re-open phone QR, simulate phone sign-in writing credentials + ConfigChanged -> auto-activates!
+    let _ = dispatch_event(PluginEvent::Action { id: "auth:phone_qr".into() });
+    mock_host::SECRETS.with(|m| {
+        let mut map = m.borrow_mut();
+        map.insert("access_token".into(), "SUPER_SECRET_ACCESS_987".into());
+        map.insert("refresh_token".into(), "SUPER_SECRET_REFRESH_654".into());
+    });
+    let live_view = audit_view_json("v020_after_phone_signin", &dispatch_event(PluginEvent::ConfigChanged));
+    assert!(live_view["qr_handoff"].is_null(), "phone QR must close automatically after sign-in");
+    assert_eq!(live_view["status_banner"].as_str(), Some("Connected to Spotify!"));
+    assert!(me_hits.get() >= 1 && player_hits.get() >= 1);
+    assert_eq!(live_view["items"][0]["title"].as_str(), Some("Connected as Ada Lovelace"));
+    assert_eq!(live_view["items"][0]["subtitle"].as_str(), Some("Account active — playback controls ready."));
+    assert_eq!(live_view["actions"][0]["label"].as_str(), Some("Refresh"));
+    assert_eq!(live_view["actions"][1]["label"].as_str(), Some("Sign Out"));
+
+    // 5. Legacy PKCE redirect_uri / client_id change clears stale pkce session cleanly.
+    let _ = dispatch_event(PluginEvent::Action { id: "auth:start_pkce".into() });
+    mock_host::CONFIG.with(|m| {
+        m.borrow_mut().insert("redirect_uri".into(), "http://127.0.0.1:9990/callback".into());
+    });
+    let _ = audit_view_json("v020_redir_changed", &dispatch_event(PluginEvent::ConfigChanged));
+    mock_host::SECRETS.with(|m| m.borrow_mut().clear());
+    let cleared_view = audit_view_json("v020_signed_out", &dispatch_event(PluginEvent::ConfigChanged));
+    let raw_cleared = serde_json::to_string(&cleared_view).unwrap();
+    assert!(raw_cleared.contains("Signed out"));
+    assert!(!raw_cleared.contains("Ada Lovelace"));
+    assert!(raw_cleared.contains("Demo Preview"));
 }

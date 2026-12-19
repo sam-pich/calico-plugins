@@ -5,7 +5,6 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 pub const MAX_UNDO_STACK: usize = 32;
 pub const DEFAULT_LEARN_AHEAD_SECS: i64 = 20 * 60;
 pub const MAX_ANSWER_TIME_MS: u32 = 60_000;
-pub const ANKI_CONNECT_SETUP_URL: &str = "https://ankiweb.net/shared/info/2055492159";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -559,6 +558,8 @@ pub struct SyncState {
     pub pending_reset_confirm: bool,
     pub last_pulled_cards: usize,
     pub last_pushed_ops: usize,
+    #[serde(default)]
+    pub last_configured_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

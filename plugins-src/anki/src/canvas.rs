@@ -3,7 +3,7 @@ use crate::cloze::{
 };
 use crate::model::{
     flag_glyph, flag_name, BrowserFilter, InputTarget, NoteType, Screen, StudyOverlay,
-    ANKI_CONNECT_SETUP_URL, FLAG_META, MAX_ANSWER_TIME_MS,
+    FLAG_META, MAX_ANSWER_TIME_MS,
 };
 use crate::state::{format_relative_due, truncate_chars, AnkiRuntime};
 use serde::Serialize;
@@ -465,12 +465,20 @@ impl CanvasBuilder {
 pub fn render_screen(
     rt: &AnkiRuntime,
     now_epoch_ms: i64,
+    ankiweb_email: &str,
     ankiconnect_url: &str,
     has_api_key: bool,
     deck_filter: &str,
 ) -> ScreenView {
     if rt.screen == Screen::Setup {
-        return render_setup_native(rt, now_epoch_ms, ankiconnect_url, has_api_key, deck_filter);
+        return render_setup_native(
+            rt,
+            now_epoch_ms,
+            ankiweb_email,
+            ankiconnect_url,
+            has_api_key,
+            deck_filter,
+        );
     }
 
     let now = now_epoch_ms / 1000;
@@ -662,7 +670,8 @@ fn draw_flag_glyph(b: &mut CanvasBuilder, cx: i16, cy: i16, flag: u8) {
 // =============================================================================
 fn render_decks(rt: &AnkiRuntime, now: i64, b: &mut CanvasBuilder) {
     let sub = format!(
-        "Anki v0.1.0 · {} · {} cards",
+        "Anki v{} · {} · {} cards",
+        env!("CARGO_PKG_VERSION"),
         rt.meta.default_scheduler.label(),
         rt.cards.len()
     );
@@ -894,7 +903,7 @@ fn render_decks(rt: &AnkiRuntime, now: i64, b: &mut CanvasBuilder) {
     // Empty state
     if tree.is_empty() {
         b.text(100, 620, 1064, 48, "No decks yet.", "serif", 32, MID, "center");
-        b.text(100, 680, 1064, 34, "Tap + New Deck, Import TSV, or Sync with AnkiConnect.", "sans", 22, MUTED, "center");
+        b.text(100, 680, 1064, 34, "Tap + New Deck, Import, or Sign in on Phone.", "sans", 22, MUTED, "center");
     }
 
     // Footer Pager / Legend Strip (y=1442..1504)
@@ -1859,7 +1868,7 @@ fn render_note_editor(rt: &AnkiRuntime, b: &mut CanvasBuilder) {
     let title = if is_edit { "EDIT NOTE" } else { "ADD NOTE" };
     let gen_cnt = AnkiRuntime::preview_note_card_count(&rt.note_draft);
     let sub = format!(
-        "Creates {gen_cnt} card{} · Queued to AnkiConnect outbox",
+        "Creates {gen_cnt} card{} · Saved on Kindle",
         if gen_cnt == 1 { "" } else { "s" }
     );
     draw_top_bar(b, "composer:cancel", "← Back", title, &sub, None);
@@ -2351,21 +2360,14 @@ fn render_import(rt: &AnkiRuntime, b: &mut CanvasBuilder) {
 fn render_setup_native(
     rt: &AnkiRuntime,
     now_epoch_ms: i64,
+    ankiweb_email: &str,
     ankiconnect_url: &str,
     has_api_key: bool,
     deck_filter: &str,
 ) -> ScreenView {
     let now_s = now_epoch_ms / 1000;
-    let url_display = if ankiconnect_url.trim().is_empty() {
-        "Not configured (tap Config in top-right header)"
-    } else {
-        ankiconnect_url.trim()
-    };
-    let key_display = if has_api_key {
-        "Configured (hidden)"
-    } else {
-        "None (optional)"
-    };
+    let email_trimmed = ankiweb_email.trim();
+    let url_trimmed = ankiconnect_url.trim();
     let filter_display = if deck_filter.trim().is_empty() {
         "All decks"
     } else {
@@ -2386,14 +2388,14 @@ fn render_setup_native(
             } else {
                 format!("{}d ago", ago / 86_400)
             };
-            format!("Last synced {rel} ({} pulled / {} pushed)", rt.meta.sync.last_pulled_cards, rt.meta.sync.last_pushed_ops)
+            format!("Last synced {rel}")
         })
-        .unwrap_or_else(|| "Never synced yet".into());
+        .unwrap_or_else(|| "Not synced yet".into());
 
     let qr = rt.meta.sync.qr_visible.then(|| QrHandoff {
-        title: "AnkiConnect Setup Guide".into(),
-        caption: "Scan to install AnkiConnect v6 add-on (code 2055492159) in Desktop Anki. Enable LAN IP and paste http://<PC-IP>:8765 into Config.".into(),
-        url: ANKI_CONNECT_SETUP_URL.into(),
+        title: "Connect Anki on Phone".into(),
+        caption: "Scan with your phone camera to sign in to AnkiWeb or upload an .apkg deck file.".into(),
+        url: "calico://anki-signin".into(),
         dismiss_action: "setup:dismiss_qr".into(),
     });
 
@@ -2421,80 +2423,129 @@ fn render_setup_native(
         }
     };
 
+    let account_subtitle = if !email_trimmed.is_empty() {
+        format!("Signed in as {email_trimmed} — scan QR anytime to re-sync or import an .apkg deck.")
+    } else {
+        "Not signed in — scan QR with your phone to log in with your AnkiWeb email & password or import a .apkg deck.".into()
+    };
+
+    let status_line = rt
+        .meta
+        .sync
+        .last_error
+        .as_deref()
+        .unwrap_or(if rt.meta.sync.last_status.trim().is_empty() {
+            "Ready to study offline."
+        } else {
+            rt.meta.sync.last_status.as_str()
+        });
+
+    let desktop_configured = !url_trimmed.is_empty();
+    let desktop_badge = if desktop_configured {
+        if has_api_key {
+            "CONNECTED · LOCKED"
+        } else {
+            "CONNECTED"
+        }
+    } else {
+        "OPTIONAL"
+    };
+    let desktop_subtitle = if desktop_configured {
+        format!("Connected to your computer over Wi-Fi ({filter_display}).")
+    } else {
+        "Optional: sync directly with Desktop Anki over home Wi-Fi using the Phone QR page.".into()
+    };
+
     let items = vec![
         ListItem {
-            id: "endpoint".into(),
-            title: "AnkiConnect v6 Endpoint".into(),
-            subtitle: format!("URL: {url_display}\nAPI Key: {key_display} · Filter: {filter_display}"),
-            badge: Some(if ankiconnect_url.trim().is_empty() {
-                "OFFLINE".into()
+            id: "ankiweb_account".into(),
+            title: "AnkiWeb Account".into(),
+            subtitle: account_subtitle,
+            badge: Some(if !email_trimmed.is_empty() {
+                "CONNECTED".into()
             } else {
-                "CONFIGURED".into()
+                "NOT SIGNED IN".into()
             }),
-            action_id: String::new(),
-            primary_label: None,
+            action_id: "setup:phone_qr".into(),
+            primary_label: Some("Phone QR".into()),
             secondary_action_id: None,
             secondary_label: None,
         },
         ListItem {
             id: "sync_status".into(),
-            title: "Sync Status & Offline Outbox".into(),
-            subtitle: format!(
-                "{last_sync}\n{}",
-                rt.meta.sync.last_error.as_deref().unwrap_or(&rt.meta.sync.last_status)
-            ),
-            badge: Some(format!("{} pending", rt.outbox.len())),
-            action_id: "setup:clear_outbox".into(),
-            primary_label: Some("Clear Box".into()),
+            title: "Collection & Sync Status".into(),
+            subtitle: format!("{last_sync}\n{status_line}"),
+            badge: Some(format!(
+                "{} cards · {} decks · {} · {:.0}%",
+                rt.cards.len(),
+                rt.meta.decks.len(),
+                rt.meta.default_scheduler.label(),
+                rt.meta.default_retention * 100.0
+            )),
+            action_id: if rt.outbox.is_empty() {
+                String::new()
+            } else {
+                "setup:clear_outbox".into()
+            },
+            primary_label: if rt.outbox.is_empty() {
+                None
+            } else {
+                Some("Clear Queue".into())
+            },
             secondary_action_id: None,
             secondary_label: None,
         },
         ListItem {
-            id: "scheduler_cfg".into(),
-            title: "Scheduler Defaults".into(),
-            subtitle: format!(
-                "Default: {} · FSRS Target Retention: {:.0}% · {} decks",
-                rt.meta.default_scheduler.label(),
-                rt.meta.default_retention * 100.0,
-                rt.meta.decks.len()
-            ),
-            badge: Some("Defaults".into()),
-            action_id: String::new(),
-            primary_label: None,
+            id: "desktop_sync".into(),
+            title: "Desktop Sync (Optional)".into(),
+            subtitle: desktop_subtitle,
+            badge: Some(desktop_badge.into()),
+            action_id: if desktop_configured {
+                "setup:sync".into()
+            } else {
+                String::new()
+            },
+            primary_label: if desktop_configured {
+                Some("Sync Now".into())
+            } else {
+                None
+            },
             secondary_action_id: None,
             secondary_label: None,
         },
         reset_item,
     ];
 
+    let mut actions = vec![ActionButton {
+        id: "setup:phone_qr".into(),
+        label: "Sign in / Import on Phone (QR)".into(),
+        primary: true,
+    }];
+    if desktop_configured {
+        actions.push(ActionButton {
+            id: "setup:sync".into(),
+            label: "Sync Desktop".into(),
+            primary: false,
+        });
+    }
+    actions.push(ActionButton {
+        id: "nav:decks".into(),
+        label: "← Decks".into(),
+        primary: false,
+    });
+
     ScreenView {
         title: "Anki Sync & Setup".into(),
-        subtitle: Some("Tap Config above for AnkiConnect URL & API key".into()),
+        subtitle: Some("AnkiWeb sign-in & .apkg import".into()),
         search_bar: None,
         status_banner: rt.banner.clone().or_else(|| {
-            Some("Desktop AnkiConnect uses custom LAN bridge; outbox preserves failed ops.".into())
+            Some("Tap Sign in / Import on Phone (QR) to bring your Anki decks to Kindle.".into())
         }),
         qr_handoff: qr,
         full_canvas: false,
         canvas: None,
         items,
-        actions: vec![
-            ActionButton {
-                id: "setup:sync".into(),
-                label: "Sync Now".into(),
-                primary: true,
-            },
-            ActionButton {
-                id: "setup:show_qr".into(),
-                label: "Setup QR".into(),
-                primary: false,
-            },
-            ActionButton {
-                id: "nav:decks".into(),
-                label: "← Decks".into(),
-                primary: false,
-            },
-        ],
+        actions,
         page: 0,
         total_pages: 1,
     }

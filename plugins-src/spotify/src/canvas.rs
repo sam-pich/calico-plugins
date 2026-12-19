@@ -1,80 +1,38 @@
-//! Swiss / Braun SK-4 / Teenage Engineering monochrome E-Ink UI renderer.
+//! Calm Editorial E-Ink UI renderer for `calico.spotify` v0.2.0.
 //!
-//! - Full-canvas 1264x1680 studio screens for Now Playing, Lyrics, Library, Search, Queue, Devices.
-//! - Native `full_canvas: false` screen for Setup, Auth Diagnostics, and OAuth2 PKCE QR Handoff
-//!   (unlocks Calico OS native header `Config` button + scannable `qr_handoff` card).
-//! - Strictly enforces non-overlapping HitRegions >= 48x48 and all commands inside [0..1264, 0..1680].
+//! Design principles (Braun / Teenage Engineering TP-7 / ECM print sleeve):
+//! - Pure white paper (`#FFFFFF`), generous 48px outer margins, hairline dividers instead of nested boxes.
+//! - `anim_frames: 0` EVERYWHERE — calm, static, event-driven E-Ink with zero ghosting or flicker.
+//! - Pure antialiased `tiny_skia` vector primitives (Circle, Polygon, Line, FillRect, StrokeRect)
+//!   for the minimal vinyl sleeve emblem and every icon — zero moire, zero stipple, zero nearest-neighbor jaggies.
+//! - Zero developer jargon in any user-facing screen, banner, or label.
+//! - Strict non-overlapping HitRegions >= 48x48 and all commands within [0..1264, 0..1680].
 
 use crate::api::ApiConfig;
-use crate::auth::format_expiry_countdown;
-use crate::demo;
 use crate::lyrics::active_line_index;
 use crate::state::{
-    format_followers, format_ms, AppState, DrillKind, LibraryTab, QueueTab, RepeatMode, Screen,
-    SearchFilter, SleepTimer, TimeRange, PROGRESS_BAR_W, PROGRESS_BAR_X, VOLUME_BAR_W,
-    VOLUME_BAR_X,
+    format_followers, format_ms, AppState, DrillKind, LibraryTab, LyricSize, QueueTab, RepeatMode,
+    Screen, SearchFilter, SleepTimer, TimeRange, PROGRESS_BAR_W, PROGRESS_BAR_X, PROGRESS_BAR_Y,
+    VOLUME_BAR_W, VOLUME_BAR_X, VOLUME_BAR_Y,
 };
+use crate::demo;
 use serde::Serialize;
 
 pub const CANVAS_W: u16 = 1264;
 pub const CANVAS_H: u16 = 1680;
 
-// Calico E-Ink Grayscale Palette
+// Calico 16-level E-Ink Grayscale Palette (exact multiples of 17)
 pub const INK: u8 = 0;
 pub const DARK: u8 = 34;
 pub const MID: u8 = 102;
 pub const MUTED: u8 = 119;
-pub const RULE: u8 = 170;
+pub const LIGHT_RULE: u8 = 204;
 pub const SOFT: u8 = 221;
 pub const PARCHMENT: u8 = 238;
 pub const PAPER: u8 = 255;
 
-// Icon sprite sheet indices (icons.png, 48x48 stride, dark ink)
-const IC_PREV: u16 = 0;
-const IC_RW15: u16 = 1;
-const IC_FF15: u16 = 4;
-const IC_NEXT: u16 = 5;
-const IC_HEART: u16 = 6;
-const IC_HEART_FILL: u16 = 7;
-const IC_SHUFFLE: u16 = 8;
-const IC_REPEAT: u16 = 9;
-const IC_REPEAT_1: u16 = 10;
-const IC_VOL: u16 = 11;
-const IC_MUTE: u16 = 12;
-const IC_MOON: u16 = 13;
-const IC_SEARCH: u16 = 14;
-const IC_QUEUE: u16 = 15;
-
-// icons_nav.png indices (dark ink)
-const NAV_PLAYING: u16 = 0;
-const NAV_LIBRARY: u16 = 1;
-const NAV_SEARCH: u16 = 2;
-const NAV_LYRICS: u16 = 3;
-const NAV_QUEUE: u16 = 4;
-const NAV_DEVICES: u16 = 5;
-const NAV_SETUP: u16 = 6;
-const NAV_SYNC: u16 = 7;
-
-// icons_light.png indices (white ink)
-const ICL_PLAY: u16 = 0;
-const ICL_PAUSE: u16 = 1;
-const ICL_NAV_BASE: u16 = 2; // 2..=7 match NAV_PLAYING..=NAV_DEVICES
-
-fn is_zero_u16(v: &u16) -> bool {
-    *v == 0
-}
-fn is_zero_u8(v: &u8) -> bool {
-    *v == 0
-}
-fn is_zero_i16(v: &i16) -> bool {
-    *v == 0
-}
-fn is_zero_i8(v: &i8) -> bool {
-    *v == 0
-}
-fn is_false(v: &bool) -> bool {
-    !*v
-}
+const MARGIN: i16 = 48;
+const CONTENT_W: u16 = 1168; // 1264 - 2*48
 
 pub fn centered_y(box_y: i16, box_h: u16, font_size: u8) -> i16 {
     box_y + (box_h as i16 / 2) - ((font_size as i16 * 72 + 50) / 100)
@@ -114,6 +72,12 @@ pub enum CanvasCmd {
         fill: bool,
         thickness: u8,
     },
+    Polygon {
+        points: Vec<[i16; 2]>,
+        gray: u8,
+        fill: bool,
+        thickness: u8,
+    },
     Text {
         x: i16,
         y: i16,
@@ -136,35 +100,6 @@ pub enum CanvasCmd {
         gray: u8,
         align: String,
         max_lines: u8,
-    },
-    BlitAsset {
-        asset: String,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        src_x: u16,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        src_y: u16,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        src_w: u16,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        src_h: u16,
-        dst_x: i16,
-        dst_y: i16,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        dst_w: u16,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        dst_h: u16,
-        #[serde(skip_serializing_if = "is_false")]
-        flip_x: bool,
-        #[serde(skip_serializing_if = "is_false")]
-        tile: bool,
-        #[serde(skip_serializing_if = "is_zero_u16")]
-        frame_stride_x: u16,
-        #[serde(skip_serializing_if = "is_zero_u8")]
-        frame_count: u8,
-        #[serde(skip_serializing_if = "is_zero_i16")]
-        scroll_x_per_frame: i16,
-        #[serde(skip_serializing_if = "is_zero_i8")]
-        bob_y_px: i8,
     },
     HitRegion {
         id: String,
@@ -250,7 +185,7 @@ struct Builder {
 impl Builder {
     fn new() -> Self {
         Self {
-            cmds: Vec::with_capacity(220),
+            cmds: Vec::with_capacity(200),
         }
     }
 
@@ -291,6 +226,20 @@ impl Builder {
         });
     }
 
+    fn poly(&mut self, points: Vec<[i16; 2]>, gray: u8, fill: bool, thickness: u8) {
+        self.cmds.push(CanvasCmd::Polygon {
+            points,
+            gray,
+            fill,
+            thickness,
+        });
+    }
+
+    fn hairline(&mut self, x0: i16, y: i16, x1: i16) {
+        self.line(x0, y, x1, y, 1, LIGHT_RULE);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
         x: i16,
@@ -316,6 +265,7 @@ impl Builder {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn text_wrap(
         &mut self,
         x: i16,
@@ -354,27 +304,9 @@ impl Builder {
         });
     }
 
-    fn icon(&mut self, sheet: &str, idx: u16, dst_x: i16, dst_y: i16, dst_size: u16) {
-        self.cmds.push(CanvasCmd::BlitAsset {
-            asset: sheet.into(),
-            src_x: idx * 48,
-            src_y: 0,
-            src_w: 48,
-            src_h: 48,
-            dst_x,
-            dst_y,
-            dst_w: dst_size,
-            dst_h: dst_size,
-            flip_x: false,
-            tile: false,
-            frame_stride_x: 0,
-            frame_count: 0,
-            scroll_x_per_frame: 0,
-            bob_y_px: 0,
-        });
-    }
-
-    fn button(
+    /// Quiet flat editorial button: solid ink when primary/active, flat soft fill or hairline outline when quiet.
+    #[allow(clippy::too_many_arguments)]
+    fn pill_btn(
         &mut self,
         id: &str,
         x: i16,
@@ -382,84 +314,405 @@ impl Builder {
         w: u16,
         h: u16,
         label: &str,
-        active: bool,
+        solid: bool,
         size: u8,
     ) {
+        if solid {
+            self.fill(x, y, w, h, INK);
+        } else {
+            self.fill(x, y, w, h, PARCHMENT);
+        }
+        let fg = if solid { PAPER } else { INK };
+        self.text(
+            x + 8,
+            centered_y(y, h, size),
+            w.saturating_sub(16),
+            (size as u16) + 12,
+            label,
+            "sans",
+            size,
+            fg,
+            "center",
+        );
+        self.hit(id, x, y, w, h, label);
+    }
+
+    /// Subtle outlined button for quiet secondary header / pager actions.
+    #[allow(clippy::too_many_arguments)]
+    fn quiet_btn(&mut self, id: &str, x: i16, y: i16, w: u16, h: u16, label: &str, size: u8) {
+        self.fill(x, y, w, h, PAPER);
+        self.stroke(x, y, w, h, 1, LIGHT_RULE);
+        self.text(
+            x + 8,
+            centered_y(y, h, size),
+            w.saturating_sub(16),
+            (size as u16) + 12,
+            label,
+            "sans",
+            size,
+            DARK,
+            "center",
+        );
+        self.hit(id, x, y, w, h, label);
+    }
+
+    /// Hairline-underlined calm tab selector (used in Library & Queue sub-tabs).
+    #[allow(clippy::too_many_arguments)]
+    fn underline_tab(&mut self, id: &str, x: i16, y: i16, w: u16, h: u16, label: &str, active: bool, size: u8) {
+        self.text(
+            x + 4,
+            centered_y(y, h, size),
+            w.saturating_sub(8),
+            (size as u16) + 12,
+            label,
+            "sans",
+            size,
+            if active { INK } else { MUTED },
+            "center",
+        );
+        if active {
+            self.fill(x + 12, y + h as i16 - 4, w.saturating_sub(24), 4, INK);
+        }
+        self.hit(id, x, y, w, h, label);
+    }
+
+    /// Flat chip for filter rows (solid ink when active, crisp paper + light rule when inactive).
+    fn chip(&mut self, id: &str, x: i16, y: i16, w: u16, h: u16, label: &str, active: bool) {
         if active {
             self.fill(x, y, w, h, INK);
         } else {
             self.fill(x, y, w, h, PAPER);
-            self.stroke(x, y, w, h, 2, INK);
+            self.stroke(x, y, w, h, 1, LIGHT_RULE);
         }
-        let fg = if active { PAPER } else { INK };
-        let ty = centered_y(y, h, size);
-        self.text(x + 8, ty, w.saturating_sub(16), (size as u16) + 12, label, "sans", size, fg, "center");
+        self.text(
+            x + 6,
+            centered_y(y, h, 17),
+            w.saturating_sub(12),
+            28,
+            label,
+            "sans",
+            17,
+            if active { PAPER } else { DARK },
+            "center",
+        );
         self.hit(id, x, y, w, h, label);
     }
 
-    fn chip(
-        &mut self,
-        id: &str,
-        x: i16,
-        y: i16,
-        w: u16,
-        h: u16,
-        label: &str,
-        active: bool,
-    ) {
-        if active {
-            self.fill(x, y, w, h, INK);
-        } else {
-            self.fill(x, y, w, h, PARCHMENT);
-            self.stroke(x, y, w, h, 1, RULE);
-        }
-        let fg = if active { PAPER } else { DARK };
-        self.text(x + 6, centered_y(y, h, 18), w.saturating_sub(12), 28, label, "mono", 18, fg, "center");
-        self.hit(id, x, y, w, h, label);
-    }
-
-    fn build(self, anim_frames: u8) -> PluginCanvas {
+    fn build(self) -> PluginCanvas {
+        // Always anim_frames: 0 — calm, static, ghost-free E-Ink!
         PluginCanvas {
             width: CANVAS_W,
             height: CANVAS_H,
             background: PAPER,
-            anim_frames,
+            anim_frames: 0,
             commands: self.cmds,
         }
     }
 }
 
+// ---------------- Crisp Vector Icons (tiny_skia antialiased!) ----------------
+
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Playing,
+    Library,
+    Search,
+    Lyrics,
+    Queue,
+    Devices,
+    Account,
+    Sync,
+}
+
+fn draw_nav_icon(b: &mut Builder, icon: NavIcon, x: i16, y: i16, sz: i16, gray: u8) {
+    let cx = x + sz / 2;
+    let cy = y + sz / 2;
+    let p = |v: i32| -> i16 { (v * i32::from(sz) / 24) as i16 };
+    match icon {
+        NavIcon::Playing => {
+            b.circle(cx, cy, (sz * 9 / 24).max(4) as u16, gray, false, 3);
+            b.circle(cx, cy, (sz * 3 / 24).max(2) as u16, gray, true, 1);
+        }
+        NavIcon::Library => {
+            b.fill(x + p(3), y + p(4), p(4).max(2) as u16, p(16).max(4) as u16, gray);
+            b.fill(x + p(9), y + p(3), p(4).max(2) as u16, p(17).max(4) as u16, gray);
+            b.line(x + p(16), y + p(5), x + p(20), y + p(19), 3, gray);
+            b.line(x + p(2), y + p(21), x + p(22), y + p(21), 2, gray);
+        }
+        NavIcon::Search => {
+            b.circle(x + p(10), y + p(10), (sz * 6 / 24).max(3) as u16, gray, false, 3);
+            b.line(x + p(15), y + p(15), x + p(21), y + p(21), 3, gray);
+        }
+        NavIcon::Lyrics => {
+            b.stroke(x + p(3), y + p(4), p(18).max(8) as u16, p(16).max(8) as u16, 2, gray);
+            b.line(x + p(7), y + p(9), x + p(17), y + p(9), 2, gray);
+            b.line(x + p(7), y + p(13), x + p(17), y + p(13), 2, gray);
+            b.line(x + p(7), y + p(17), x + p(13), y + p(17), 2, gray);
+        }
+        NavIcon::Queue => {
+            b.line(x + p(3), y + p(6), x + p(16), y + p(6), 3, gray);
+            b.line(x + p(3), y + p(12), x + p(21), y + p(12), 3, gray);
+            b.line(x + p(3), y + p(18), x + p(21), y + p(18), 3, gray);
+            b.poly(
+                vec![[x + p(17), y + p(3)], [x + p(22), y + p(6)], [x + p(17), y + p(9)]],
+                gray,
+                true,
+                1,
+            );
+        }
+        NavIcon::Devices => {
+            b.stroke(x + p(5), y + p(2), p(14).max(8) as u16, p(20).max(10) as u16, 2, gray);
+            b.circle(cx, y + p(7), (sz * 2 / 24).max(1) as u16, gray, true, 1);
+            b.circle(cx, y + p(15), (sz * 4 / 24).max(2) as u16, gray, false, 2);
+        }
+        NavIcon::Account => {
+            b.circle(cx, y + p(8), (sz * 4 / 24).max(3) as u16, gray, false, 2);
+            b.poly(
+                vec![
+                    [x + p(5), y + p(21)],
+                    [x + p(7), y + p(15)],
+                    [x + p(17), y + p(15)],
+                    [x + p(19), y + p(21)],
+                ],
+                gray,
+                false,
+                2,
+            );
+        }
+        NavIcon::Sync => {
+            b.line(x + p(5), y + p(9), x + p(16), y + p(9), 2, gray);
+            b.poly(
+                vec![[x + p(14), y + p(5)], [x + p(20), y + p(9)], [x + p(14), y + p(13)]],
+                gray,
+                true,
+                1,
+            );
+            b.line(x + p(19), y + p(16), x + p(8), y + p(16), 2, gray);
+            b.poly(
+                vec![[x + p(10), y + p(12)], [x + p(4), y + p(16)], [x + p(10), y + p(20)]],
+                gray,
+                true,
+                1,
+            );
+        }
+    }
+}
+
+fn vec_prev(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.fill(x + p(4), y + p(4), p(3).max(3) as u16, p(16).max(6) as u16, gray);
+    b.poly(
+        vec![[x + p(19), y + p(4)], [x + p(19), y + p(20)], [x + p(8), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+}
+
+fn vec_next(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.poly(
+        vec![[x + p(5), y + p(4)], [x + p(5), y + p(20)], [x + p(16), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+    b.fill(x + p(17), y + p(4), p(3).max(3) as u16, p(16).max(6) as u16, gray);
+}
+
+fn vec_rw(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.poly(
+        vec![[x + p(12), y + p(5)], [x + p(12), y + p(19)], [x + p(2), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+    b.poly(
+        vec![[x + p(22), y + p(5)], [x + p(22), y + p(19)], [x + p(12), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+}
+
+fn vec_ff(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.poly(
+        vec![[x + p(2), y + p(5)], [x + p(2), y + p(19)], [x + p(12), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+    b.poly(
+        vec![[x + p(12), y + p(5)], [x + p(12), y + p(19)], [x + p(22), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+}
+
+fn vec_play(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.poly(
+        vec![[x + p(6), y + p(3)], [x + p(6), y + p(21)], [x + p(21), y + p(12)]],
+        gray,
+        true,
+        1,
+    );
+}
+
+fn vec_pause(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.fill(x + p(5), y + p(3), p(5).max(4) as u16, p(18).max(8) as u16, gray);
+    b.fill(x + p(14), y + p(3), p(5).max(4) as u16, p(18).max(8) as u16, gray);
+}
+
+fn vec_shuffle(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.line(x + p(3), y + p(7), x + p(8), y + p(7), 2, gray);
+    b.line(x + p(8), y + p(7), x + p(15), y + p(17), 2, gray);
+    b.line(x + p(15), y + p(17), x + p(19), y + p(17), 2, gray);
+    b.line(x + p(3), y + p(17), x + p(8), y + p(17), 2, gray);
+    b.line(x + p(8), y + p(17), x + p(15), y + p(7), 2, gray);
+    b.line(x + p(15), y + p(7), x + p(19), y + p(7), 2, gray);
+    b.poly(
+        vec![[x + p(18), y + p(3)], [x + p(23), y + p(7)], [x + p(18), y + p(11)]],
+        gray,
+        true,
+        1,
+    );
+    b.poly(
+        vec![[x + p(18), y + p(13)], [x + p(23), y + p(17)], [x + p(18), y + p(21)]],
+        gray,
+        true,
+        1,
+    );
+}
+
+fn vec_repeat(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8, one: bool) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.line(x + p(4), y + p(7), x + p(17), y + p(7), 2, gray);
+    b.line(x + p(4), y + p(7), x + p(4), y + p(12), 2, gray);
+    b.poly(
+        vec![[x + p(16), y + p(3)], [x + p(21), y + p(7)], [x + p(16), y + p(11)]],
+        gray,
+        true,
+        1,
+    );
+    b.line(x + p(7), y + p(17), x + p(20), y + p(17), 2, gray);
+    b.line(x + p(20), y + p(12), x + p(20), y + p(17), 2, gray);
+    b.poly(
+        vec![[x + p(8), y + p(13)], [x + p(3), y + p(17)], [x + p(8), y + p(21)]],
+        gray,
+        true,
+        1,
+    );
+    if one {
+        b.line(x + p(12), y + p(9), x + p(12), y + p(15), 2, gray);
+    }
+}
+
+fn vec_heart(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8, filled: bool) {
+    let p = |vx: i32, vy: i32| -> [i16; 2] {
+        [x + (vx * i32::from(sz) / 24) as i16, y + (vy * i32::from(sz) / 24) as i16]
+    };
+    let pts = vec![
+        p(12, 20),
+        p(4, 13),
+        p(3, 8),
+        p(6, 5),
+        p(10, 5),
+        p(12, 8),
+        p(14, 5),
+        p(18, 5),
+        p(21, 8),
+        p(20, 13),
+        p(12, 20),
+    ];
+    b.poly(pts, gray, filled, 2);
+}
+
+fn vec_moon(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8, bg: u8) {
+    let cx = x + sz / 2;
+    let cy = y + sz / 2;
+    let r = (sz * 9 / 24).max(4) as u16;
+    b.circle(cx, cy, r, gray, true, 1);
+    b.circle(cx + sz * 4 / 24, cy - sz * 3 / 24, (sz * 7 / 24).max(3) as u16, bg, true, 1);
+}
+
+fn vec_volume(b: &mut Builder, x: i16, y: i16, sz: i16, gray: u8, muted: bool) {
+    let p = |v: i32| (v * i32::from(sz) / 24) as i16;
+    b.fill(x + p(3), y + p(9), p(5).max(2) as u16, p(6).max(3) as u16, gray);
+    b.poly(
+        vec![[x + p(7), y + p(9)], [x + p(13), y + p(4)], [x + p(13), y + p(20)], [x + p(7), y + p(15)]],
+        gray,
+        true,
+        1,
+    );
+    if muted {
+        b.line(x + p(16), y + p(8), x + p(22), y + p(16), 2, gray);
+        b.line(x + p(22), y + p(8), x + p(16), y + p(16), 2, gray);
+    } else {
+        b.line(x + p(16), y + p(9), x + p(16), y + p(15), 2, gray);
+        b.line(x + p(20), y + p(6), x + p(20), y + p(18), 2, gray);
+    }
+}
+
+fn vec_minus(b: &mut Builder, cx: i16, cy: i16, half: i16, gray: u8) {
+    b.line(cx - half, cy, cx + half, cy, 3, gray);
+}
+
+fn vec_plus(b: &mut Builder, cx: i16, cy: i16, half: i16, gray: u8) {
+    b.line(cx - half, cy, cx + half, cy, 3, gray);
+    b.line(cx, cy - half, cx, cy + half, 3, gray);
+}
+
+/// Minimalist Braun podcast microphone emblem rendered purely in vector primitives.
+fn draw_podcast_emblem(b: &mut Builder, cx: i16, cy: i16, bg: u8) {
+    // Minimal U-yoke (drawn first, upper half masked cleanly with sleeve bg)
+    b.circle(cx, cy + 12, 48, INK, false, 6);
+    b.fill(cx - 56, cy - 44, 112, 48, bg);
+    // Stem & base
+    b.line(cx, cy + 60, cx, cy + 88, 6, INK);
+    b.line(cx - 32, cy + 88, cx + 32, cy + 88, 6, INK);
+    // Capsule body on top (vertical rounded silhouette via filled circles + rect)
+    b.circle(cx, cy - 34, 30, INK, true, 1);
+    b.circle(cx, cy + 10, 30, INK, true, 1);
+    b.fill(cx - 30, cy - 34, 60, 44, INK);
+    // Clean horizontal grille lines
+    for gy in [cy - 34, cy - 20, cy - 6] {
+        b.line(cx - 16, gy, cx + 16, gy, 4, bg);
+    }
+}
+
+// ---------------- Entry Point ----------------
+
 pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView {
     if state.screen == Screen::Setup {
-        return render_setup_native(state, cfg, now_ms);
+        return render_setup_native(state, cfg);
     }
 
     let mut b = Builder::new();
     let mode_badge = state.connection_mode_label(cfg);
     let screen_title = match state.screen {
-        Screen::NowPlaying => "SPOTIFY STUDIO",
-        Screen::Lyrics => "SYNCED LYRICS",
-        Screen::Library => "LIBRARY",
-        Screen::Search => "SEARCH & MOODS",
-        Screen::Queue => "QUEUE & HISTORY",
-        Screen::Devices => "CONNECT DEVICES",
-        Screen::Setup => "SETUP",
+        Screen::NowPlaying => "Spotify",
+        Screen::Lyrics => "Lyrics",
+        Screen::Library => "Library",
+        Screen::Search => "Search",
+        Screen::Queue => "Queue",
+        Screen::Devices => "Devices",
+        Screen::Setup => "Account",
     };
 
     draw_header(&mut b, screen_title, mode_badge);
-    draw_status_strip(&mut b, state, now_ms);
-
-    let anim_frames = if state.is_playing && state.screen == Screen::NowPlaying && !state.add_to_playlist_open {
-        4
-    } else {
-        0
-    };
+    draw_status_line(&mut b, state, now_ms);
 
     if state.add_to_playlist_open {
         draw_add_to_playlist_modal(&mut b, state);
     } else {
         match state.screen {
-            Screen::NowPlaying => draw_now_playing(&mut b, state, mode_badge, now_ms),
+            Screen::NowPlaying => draw_now_playing(&mut b, state, now_ms),
             Screen::Lyrics => draw_lyrics(&mut b, state, now_ms),
             Screen::Library => draw_library(&mut b, state),
             Screen::Search => draw_search(&mut b, state),
@@ -472,7 +725,9 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
     draw_bottom_dock(&mut b, state.screen);
 
     let search_bar = match state.screen {
-        Screen::Library if state.library_tab == LibraryTab::Playlists && state.drill_kind == DrillKind::None => {
+        Screen::Library
+            if state.library_tab == LibraryTab::Playlists && state.drill_kind == DrillKind::None =>
+        {
             Some(SearchBarView {
                 placeholder: "Enter new playlist name...".into(),
                 query: String::new(),
@@ -480,7 +735,7 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
             })
         }
         Screen::Search => Some(SearchBarView {
-            placeholder: "Search tracks, albums, artists, shows...".into(),
+            placeholder: "Search songs, albums, artists, shows...".into(),
             query: state.search_query.clone(),
             submit_action: "spotify_search".into(),
         }),
@@ -489,12 +744,12 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
 
     ScreenView {
         title: "Spotify".into(),
-        subtitle: Some(mode_badge.into()),
+        subtitle: Some(friendly_mode_label(mode_badge).into()),
         search_bar,
         status_banner: None,
         qr_handoff: None,
         full_canvas: true,
-        canvas: Some(b.build(anim_frames)),
+        canvas: Some(b.build()),
         items: Vec::new(),
         actions: Vec::new(),
         page: 0,
@@ -502,289 +757,231 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
     }
 }
 
-// ---------------- Chrome: Header, Status Strip, Bottom Dock ----------------
+fn friendly_mode_label(mode_badge: &str) -> &'static str {
+    match mode_badge {
+        "LIVE" => "Connected",
+        "BRIDGE" => "Custom Server",
+        _ => "Demo Preview",
+    }
+}
+
+// ---------------- Calm Editorial Chrome ----------------
 
 fn draw_header(b: &mut Builder, title: &str, mode_badge: &str) {
     b.fill(0, 0, CANVAS_W, 112, PAPER);
 
-    // ← Apps button (164x72)
-    b.fill(48, 24, 164, 72, PAPER);
-    b.stroke(48, 24, 164, 72, 2, INK);
-    b.text(56, centered_y(24, 72, 20), 148, 32, "← Apps", "sans", 20, INK, "center");
-    b.hit("__close_plugin__", 48, 24, 164, 72, "Close Spotify");
+    // ← Apps button (calm subtle outline)
+    b.quiet_btn("__close_plugin__", MARGIN, 24, 144, 64, "← Apps", 19);
 
-    // Brand Title + Mode Badge
-    b.text(236, 26, 480, 44, title, "display", 32, INK, "left");
-    let badge_w: u16 = if mode_badge == "BRIDGE" { 108 } else { 88 };
-    b.fill(236, 72, badge_w, 26, if mode_badge == "LIVE" { INK } else { PARCHMENT });
-    if mode_badge != "LIVE" {
-        b.stroke(236, 72, badge_w, 26, 1, DARK);
-    }
+    // Display Serif title + understated status dot/label
+    b.text(220, 22, 420, 48, title, "display", 34, INK, "left");
+    let is_live = mode_badge == "LIVE" || mode_badge == "BRIDGE";
+    b.circle(226, 82, 4, if is_live { INK } else { MUTED }, is_live, 1);
     b.text(
-        236,
-        75,
-        badge_w,
-        22,
-        mode_badge,
-        "mono",
-        15,
-        if mode_badge == "LIVE" { PAPER } else { INK },
-        "center",
-    );
-    b.text(
-        236 + badge_w as i16 + 14,
-        74,
+        240,
+        71,
         360,
         24,
-        "CALICO AUDIO DECK",
+        friendly_mode_label(mode_badge).to_ascii_uppercase(),
         "mono",
-        15,
-        MUTED,
+        13,
+        if is_live { DARK } else { MUTED },
         "left",
     );
 
-    // Sync button (116x72)
-    b.fill(872, 24, 116, 72, PAPER);
-    b.stroke(872, 24, 116, 72, 2, INK);
-    b.icon("icons_nav.png", NAV_SYNC, 882, 42, 36);
-    b.text(922, centered_y(24, 72, 18), 60, 28, "Sync", "sans", 18, INK, "left");
-    b.hit("sync_now", 872, 24, 116, 72, "Sync Spotify");
+    // Right quiet action buttons: Sync, Account, Light
+    b.fill(838, 24, 116, 64, PAPER);
+    b.stroke(838, 24, 116, 64, 1, LIGHT_RULE);
+    draw_nav_icon(b, NavIcon::Sync, 854, 44, 24, DARK);
+    b.text(886, centered_y(24, 64, 17), 60, 28, "Sync", "sans", 17, DARK, "left");
+    b.hit("sync_now", 838, 24, 116, 64, "Refresh Spotify");
 
-    // Setup button (120x72)
-    b.fill(1000, 24, 120, 72, PAPER);
-    b.stroke(1000, 24, 120, 72, 2, INK);
-    b.icon("icons_nav.png", NAV_SETUP, 1008, 42, 36);
-    b.text(1046, centered_y(24, 72, 18), 68, 28, "Setup", "sans", 18, INK, "left");
-    b.hit("nav:setup", 1000, 24, 120, 72, "Setup and Auth");
+    b.fill(966, 24, 142, 64, PAPER);
+    b.stroke(966, 24, 142, 64, 1, LIGHT_RULE);
+    draw_nav_icon(b, NavIcon::Account, 982, 44, 24, DARK);
+    b.text(1014, centered_y(24, 64, 17), 86, 28, "Account", "sans", 17, DARK, "left");
+    b.hit("nav:setup", 966, 24, 142, 64, "Account and Sign In");
 
-    // Quick Settings / Frontlight (84x72)
-    b.fill(1132, 24, 84, 72, PAPER);
-    b.stroke(1132, 24, 84, 72, 2, INK);
-    b.text(1136, centered_y(24, 72, 15), 76, 26, "LIGHT", "mono", 15, INK, "center");
-    b.hit("__quick_settings__", 1132, 24, 84, 72, "Quick Settings");
+    b.quiet_btn("__quick_settings__", 1120, 24, 96, 64, "Light", 17);
 
-    // Crisp 2px Swiss rule under header
-    b.line(48, 110, 1216, 110, 3, INK);
+    // Single crisp ink rule under header
+    b.line(MARGIN, 110, 1216, 110, 2, INK);
 }
 
-fn draw_status_strip(b: &mut Builder, state: &AppState, now_ms: i64) {
+fn draw_status_line(b: &mut Builder, state: &AppState, now_ms: i64) {
     let has_err = !state.last_error.is_empty();
-    let bg = if has_err { DARK } else { PARCHMENT };
-    let fg = if has_err { PAPER } else { DARK };
-    b.fill(48, 122, 1168, 50, bg);
-    b.stroke(48, 122, 1168, 50, 1, if has_err { INK } else { RULE });
-
-    let left_text = if has_err {
-        state.last_error.as_str()
-    } else if !state.status_message.is_empty() {
-        state.status_message.as_str()
+    if has_err {
+        b.fill(MARGIN, 124, CONTENT_W, 44, PARCHMENT);
+        b.fill(MARGIN, 124, 4, 44, INK);
+        b.text(
+            MARGIN + 18,
+            centered_y(124, 44, 16),
+            920,
+            28,
+            state.last_error.as_str(),
+            "sans",
+            16,
+            INK,
+            "left",
+        );
     } else {
-        "Ready."
-    };
-    b.text(64, centered_y(122, 50, 17), 860, 28, left_text, "mono", 17, fg, "left");
+        let msg = if !state.status_message.is_empty() {
+            state.status_message.as_str()
+        } else {
+            ""
+        };
+        if !msg.is_empty() {
+            b.text(
+                MARGIN,
+                centered_y(124, 44, 16),
+                900,
+                28,
+                msg,
+                "sans",
+                16,
+                MUTED,
+                "left",
+            );
+        }
+    }
 
     let right_text = if state.sleep_timer != SleepTimer::Off {
-        format!("SLEEP {}", state.sleep_remaining_label(now_ms))
-    } else if state.last_http_status > 0 {
-        format!("HTTP {}", state.last_http_status)
+        format!("Sleep {}", state.sleep_remaining_label(now_ms))
     } else {
-        format!("VOL {}%", state.volume_percent)
+        format!("Vol {}%", state.volume_percent)
     };
     b.text(
-        940,
-        centered_y(122, 50, 16),
-        260,
-        26,
+        972,
+        centered_y(124, 44, 14),
+        244,
+        24,
         right_text,
         "mono",
-        16,
-        if has_err { PAPER } else { MID },
+        14,
+        MUTED,
         "right",
     );
 }
 
 fn draw_bottom_dock(b: &mut Builder, active: Screen) {
-    b.line(48, 1536, 1216, 1536, 3, INK);
+    b.line(MARGIN, 1536, 1216, 1536, 1, INK);
     let tabs = [
-        (Screen::NowPlaying, "nav:now_playing", "Playing", NAV_PLAYING),
-        (Screen::Library, "nav:library", "Library", NAV_LIBRARY),
-        (Screen::Search, "nav:search", "Search", NAV_SEARCH),
-        (Screen::Lyrics, "nav:lyrics", "Lyrics", NAV_LYRICS),
-        (Screen::Queue, "nav:queue", "Queue", NAV_QUEUE),
-        (Screen::Devices, "nav:devices", "Devices", NAV_DEVICES),
+        (Screen::NowPlaying, "nav:now_playing", "Playing", NavIcon::Playing),
+        (Screen::Library, "nav:library", "Library", NavIcon::Library),
+        (Screen::Search, "nav:search", "Search", NavIcon::Search),
+        (Screen::Lyrics, "nav:lyrics", "Lyrics", NavIcon::Lyrics),
+        (Screen::Queue, "nav:queue", "Queue", NavIcon::Queue),
+        (Screen::Devices, "nav:devices", "Devices", NavIcon::Devices),
     ];
-    let tab_w: i16 = 186;
-    let gap: i16 = 10;
-    let y: i16 = 1548;
-    let h: u16 = 104;
-    for (i, (scr, id, label, icon_idx)) in tabs.iter().enumerate() {
-        let x = 48 + (i as i16) * (tab_w + gap);
+    let tab_w: i16 = 194; // 6 * 194 = 1164 (aligned inside 48..1216)
+    let y: i16 = 1538;
+    let h: u16 = 108;
+    for (i, (scr, id, label, icon)) in tabs.iter().enumerate() {
+        let x = 50 + (i as i16) * tab_w;
         let is_active = *scr == active;
         if is_active {
-            b.fill(x, y, tab_w as u16, h, INK);
-            b.icon("icons_light.png", ICL_NAV_BASE + *icon_idx, x + 73, y + 14, 40);
-            b.text(x + 6, y + 62, (tab_w - 12) as u16, 28, *label, "sans", 18, PAPER, "center");
-        } else {
-            b.fill(x, y, tab_w as u16, h, PAPER);
-            b.stroke(x, y, tab_w as u16, h, 1, RULE);
-            b.icon("icons_nav.png", *icon_idx, x + 73, y + 14, 40);
-            b.text(x + 6, y + 62, (tab_w - 12) as u16, 28, *label, "sans", 18, DARK, "center");
+            b.fill(x, y, tab_w as u16, h, PARCHMENT);
+            b.fill(x + 18, y, (tab_w - 36) as u16, 4, INK);
         }
+        let icon_fg = if is_active { INK } else { MID };
+        let txt_fg = if is_active { INK } else { MUTED };
+        draw_nav_icon(b, *icon, x + (tab_w - 34) / 2, y + 22, 34, icon_fg);
+        b.text(x + 6, y + 66, (tab_w - 12) as u16, 26, *label, "sans", 17, txt_fg, "center");
         b.hit(*id, x, y, tab_w as u16, h, *label);
     }
 }
 
-// ---------------- Screen 1: Flagship Now Playing Studio ----------------
+// ---------------- Screen 1: Calm Print-Sleeve Now Playing ----------------
 
-fn draw_now_playing(b: &mut Builder, state: &AppState, mode_badge: &str, now_ms: i64) {
+fn draw_now_playing(b: &mut Builder, state: &AppState, now_ms: i64) {
     let track = state.current_track.as_ref();
     let is_ep = track.is_some_and(|t| t.is_episode);
+    let pos_ms = state.estimated_progress_ms(now_ms);
+    let dur_ms = track.map(|t| t.duration_ms).unwrap_or(0);
 
-    // 1. Hero Turntable / Vinyl Sleeve Card (48, 188, 1168x504)
-    b.fill(48, 188, 1168, 504, PAPER);
-    b.stroke(48, 188, 1168, 504, 2, INK);
-    // Subtle recessed platter bay on left
-    b.fill(64, 204, 484, 472, PARCHMENT);
-    b.stroke(64, 204, 484, 472, 1, RULE);
-
+    // 1. Minimalist ECM / Braun Print Sleeve + Solid-Ink Vinyl Crescent (NO moire, NO tonearm!)
     if is_ep {
-        b.fill(144, 276, 320, 320, PAPER);
-        b.stroke(144, 276, 320, 320, 2, INK);
-        b.cmds.push(CanvasCmd::BlitAsset {
-            asset: "podcast.png".into(),
-            src_x: 0,
-            src_y: 0,
-            src_w: 240,
-            src_h: 240,
-            dst_x: 184,
-            dst_y: 316,
-            dst_w: 240,
-            dst_h: 240,
-            flip_x: false,
-            tile: false,
-            frame_stride_x: 0,
-            frame_count: 0,
-            scroll_x_per_frame: 0,
-            bob_y_px: 0,
-        });
-        b.text(144, 616, 320, 28, "PODCAST BROADCAST", "mono", 16, MID, "center");
+        b.fill(MARGIN, 208, 376, 376, PARCHMENT);
+        b.stroke(MARGIN, 208, 376, 376, 2, INK);
+        b.text(72, 226, 160, 22, "PODCAST", "mono", 13, MUTED, "left");
+        b.text(280, 226, 120, 22, format_ms(dur_ms), "mono", 13, MUTED, "right");
+        b.hairline(72, 256, 400);
+        draw_podcast_emblem(b, 236, 390, PARCHMENT);
+        b.hairline(72, 520, 400);
+        let cap = track
+            .map(|t| {
+                if !t.show_name.is_empty() {
+                    t.show_name.to_uppercase()
+                } else {
+                    "EPISODE".into()
+                }
+            })
+            .unwrap_or_else(|| "EPISODE".into());
+        b.text(72, 536, 328, 26, cap, "mono", 13, MID, "center");
     } else {
-        // Rotating 4-frame Vinyl Disc
-        b.cmds.push(CanvasCmd::BlitAsset {
-            asset: "vinyl.png".into(),
-            src_x: 0,
-            src_y: 0,
-            src_w: 384,
-            src_h: 384,
-            dst_x: 78,
-            dst_y: 248,
-            dst_w: 384,
-            dst_h: 384,
-            flip_x: false,
-            tile: false,
-            frame_stride_x: 384,
-            frame_count: if state.is_playing { 4 } else { 1 },
-            scroll_x_per_frame: 0,
-            bob_y_px: 0,
-        });
-        // Tonearm: frame 0 parked, frame 1 playing on groove
-        b.cmds.push(CanvasCmd::BlitAsset {
-            asset: "tonearm.png".into(),
-            src_x: if state.is_playing { 144 } else { 0 },
-            src_y: 0,
-            src_w: 144,
-            src_h: 384,
-            dst_x: 398,
-            dst_y: 248,
-            dst_w: 144,
-            dst_h: 384,
-            flip_x: false,
-            tile: false,
-            frame_stride_x: 0,
-            frame_count: 0,
-            scroll_x_per_frame: 0,
-            bob_y_px: 0,
-        });
-        // Corner screw accents on Braun platter plinth
-        for (sx, sy) in [(82, 222), (530, 222), (82, 658), (530, 658)] {
-            b.circle(sx, sy, 5, RULE, true, 1);
-            b.circle(sx, sy, 5, DARK, false, 1);
-        }
+        // Pure solid matte-black minimal disc peeking smoothly 60px from right of sleeve
+        b.circle(316, 396, 164, INK, true, 1);
+
+        // Crisp square editorial print sleeve
+        b.fill(MARGIN, 208, 376, 376, PAPER);
+        b.stroke(MARGIN, 208, 376, 376, 2, INK);
+
+        b.text(72, 226, 160, 22, "SIDE A  ·  LP", "mono", 13, MUTED, "left");
+        let yr = track
+            .map(|t| if !t.year.is_empty() { t.year.clone() } else { format_ms(t.duration_ms) })
+            .unwrap_or_default();
+        b.text(280, 226, 120, 22, yr, "mono", 13, MUTED, "right");
+        b.hairline(72, 256, 400);
+
+        // Bold geometric circular emblem with crisp Display Serif initial monogram
+        let initial = track
+            .and_then(|t| t.name.chars().find(|c| c.is_alphanumeric()))
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "♪".into());
+        b.circle(236, 388, 86, INK, true, 1);
+        b.circle(236, 388, 96, LIGHT_RULE, false, 1);
+        b.text(160, 344, 152, 88, initial, "display", 64, PAPER, "center");
+
+        b.hairline(72, 520, 400);
+        let sleeve_foot = track
+            .map(|t| {
+                if !t.album.is_empty() {
+                    t.album.to_uppercase()
+                } else {
+                    "SPOTIFY".into()
+                }
+            })
+            .unwrap_or_else(|| "SPOTIFY".into());
+        b.text(72, 536, 328, 26, sleeve_foot, "mono", 13, MID, "center");
     }
 
-    // Right metadata column (x=572..1192, w=620)
-    b.text(
-        572,
-        214,
-        260,
-        28,
-        if is_ep { "NOW STREAMING EPISODE" } else { "NOW PLAYING" },
-        "mono",
-        17,
-        MID,
-        "left",
-    );
-    // Track / State pill
-    let kind_lbl = if state.is_playing {
-        if is_ep { "PLAYING · PODCAST" } else { "PLAYING · VINYL" }
+    // 2. Spacious Right Editorial Typography Column (NO surrounding box, NO 4 mini metric boxes!)
+    // Crisp pixel-aligned status indicator (avoids scalloped small raster circle)
+    if state.is_playing {
+        b.fill(527, 228, 8, 8, INK);
+    } else {
+        b.stroke(527, 228, 8, 8, 1, MUTED);
+    }
+    let eyebrow = if state.is_playing {
+        if is_ep { "PLAYING EPISODE" } else { "NOW PLAYING" }
     } else {
         "PAUSED"
     };
-    b.fill(838, 210, 240, 34, if state.is_playing { INK } else { PARCHMENT });
-    if !state.is_playing {
-        b.stroke(838, 210, 240, 34, 1, INK);
-    }
-    b.text(
-        838,
-        217,
-        240,
-        22,
-        kind_lbl,
-        "mono",
-        15,
-        if state.is_playing { PAPER } else { INK },
-        "center",
-    );
-    // Animated EQ Bars
-    b.cmds.push(CanvasCmd::BlitAsset {
-        asset: "eq_bars.png".into(),
-        src_x: 0,
-        src_y: 0,
-        src_w: 80,
-        src_h: 44,
-        dst_x: 1104,
-        dst_y: 204,
-        dst_w: 80,
-        dst_h: 44,
-        flip_x: false,
-        tile: false,
-        frame_stride_x: 80,
-        frame_count: if state.is_playing { 4 } else { 1 },
-        scroll_x_per_frame: 0,
-        bob_y_px: 0,
-    });
+    b.text(548, 220, 360, 26, eyebrow, "mono", 14, MUTED, "left");
 
-    b.line(572, 256, 1192, 256, 1, RULE);
-
-    let title = track
-        .map(|t| t.name.as_str())
-        .unwrap_or("No track active");
+    let title = track.map(|t| t.name.as_str()).unwrap_or("Nothing playing");
     let artist = track
         .map(|t| {
             if t.artists.is_empty() {
-                "Connect a device or choose from Library"
+                "Pick a song from Library or Search"
             } else {
                 t.artists.as_str()
             }
         })
-        .unwrap_or("Select Demo or configure Spotify in Setup");
+        .unwrap_or("Open Account to sign in or try sample songs");
     let album_meta = track
         .map(|t| {
-            let mut s = if t.album.is_empty() {
-                String::new()
-            } else {
-                t.album.clone()
-            };
+            let mut s = t.album.clone();
             if !t.year.is_empty() {
                 if !s.is_empty() {
                     s.push_str("  ·  ");
@@ -795,270 +992,257 @@ fn draw_now_playing(b: &mut Builder, state: &AppState, mode_badge: &str, now_ms:
                 if !s.is_empty() {
                     s.push_str("  ");
                 }
-                s.push_str("[E]");
+                s.push_str("E");
             }
             s
         })
         .unwrap_or_default();
 
-    b.text_wrap(572, 272, 620, 116, title, "display", 40, INK, "left", 2);
-    b.text(572, 396, 620, 42, artist, "sans", 26, DARK, "left");
-    b.text(572, 444, 620, 34, album_meta, "serif", 20, MID, "left");
-
-    // Active Connect Device Pill (tap -> Devices)
-    let dev_label = state
-        .active_device()
-        .map(|d| format!("{}  ·  {}", d.name, d.device_type.to_uppercase()))
-        .unwrap_or_else(|| "No Active Device — Tap to Select".into());
-    b.fill(572, 498, 620, 62, PARCHMENT);
-    b.stroke(572, 498, 620, 62, 2, INK);
-    b.icon("icons_nav.png", NAV_DEVICES, 586, 511, 36);
-    b.text(632, centered_y(498, 62, 19), 460, 30, dev_label, "sans", 19, INK, "left");
-    b.text(1092, centered_y(498, 62, 16), 88, 24, "SWITCH ›", "mono", 15, MID, "right");
-    b.hit("nav:devices", 572, 498, 620, 62, "Switch Connect Device");
-
-    // Audio-Features 4-Cell Swiss Telemetry Strip
-    let feat = track
-        .and_then(|t| {
-            t.features
-                .as_ref()
-                .or_else(|| state.features_cache.get(&t.id))
-        });
-    let cells = if is_ep {
-        [
-            ("FORMAT", "AUDIO".to_string()),
-            ("LENGTH", format_ms(track.map(|t| t.duration_ms).unwrap_or(0))),
-            ("MODE", mode_badge.to_string()),
-            ("SKIP", "-15/+30".to_string()),
-        ]
-    } else {
-        [
-            ("BPM", feat.map(|f| f.bpm_label()).unwrap_or_else(|| "—".into())),
-            ("KEY", feat.map(|f| f.key_label()).unwrap_or_else(|| "—".into())),
-            ("ENERGY", feat.map(|f| f.energy_pct()).unwrap_or_else(|| "—".into())),
-            ("ACOUSTIC", feat.map(|f| f.acoustic_pct()).unwrap_or_else(|| "—".into())),
-        ]
-    };
-    let cw: i16 = 148;
-    let cgap: i16 = 9;
-    for (i, (k, v)) in cells.iter().enumerate() {
-        let cx = 572 + (i as i16) * (cw + cgap);
-        b.fill(cx, 578, cw as u16, 92, PAPER);
-        b.stroke(cx, 578, cw as u16, 92, 1, RULE);
-        b.text(cx + 6, 590, (cw - 12) as u16, 22, *k, "mono", 15, MUTED, "center");
-        b.text(cx + 6, 620, (cw - 12) as u16, 38, v.clone(), "sans", 26, INK, "center");
+    b.text_wrap(524, 264, 692, 124, title, "display", 42, INK, "left", 2);
+    b.text(524, 396, 692, 42, artist, "sans", 25, DARK, "left");
+    if !album_meta.is_empty() {
+        b.text(524, 444, 692, 34, album_meta, "serif", 20, MID, "left");
     }
 
-    // 2. Progress & Tap-to-Seek Bar (handled via CanvasTap — ZERO overlapping HitRegion!)
-    let pos_ms = state.estimated_progress_ms(now_ms);
-    let dur_ms = track.map(|t| t.duration_ms).unwrap_or(0);
-    b.text(48, 748, 100, 36, format_ms(pos_ms), "mono", 20, INK, "left");
-    b.text(1116, 748, 100, 36, format_ms(dur_ms), "mono", 20, INK, "right");
+    // Single understated mono line for audio metadata (ONLY when available — NO 4 boxes!)
+    let feat = track.and_then(|t| {
+        t.features
+            .as_ref()
+            .or_else(|| state.features_cache.get(&t.id))
+    });
+    let audio_line = if is_ep {
+        format!("Episode  ·  {}  ·  Skip -15s / +30s", format_ms(dur_ms))
+    } else if let Some(f) = feat {
+        let mut parts: Vec<String> = Vec::with_capacity(4);
+        if f.tempo > 1.0 {
+            parts.push(format!("{} BPM", f.tempo.round() as u16));
+        }
+        let k = f.key_label();
+        if k != "—" {
+            parts.push(k);
+        }
+        if f.acousticness >= 0.6 {
+            parts.push("Acoustic".into());
+        } else if f.energy > 0.0 {
+            parts.push(format!("Energy {}", f.energy_pct()));
+        }
+        parts.join("  ·  ")
+    } else {
+        String::new()
+    };
+    if !audio_line.is_empty() {
+        b.text(524, 492, 692, 28, audio_line, "mono", 15, MUTED, "left");
+    }
 
+    // Quiet Device Pill (flat parchment, no heavy black border)
+    let dev_label = state
+        .active_device()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| "Choose a speaker".into());
+    b.fill(524, 534, 692, 54, PARCHMENT);
+    draw_nav_icon(b, NavIcon::Devices, 542, 547, 28, DARK);
+    b.text(582, centered_y(534, 54, 18), 516, 30, dev_label, "sans", 18, INK, "left");
+    b.text(1106, centered_y(534, 54, 14), 92, 24, "Switch ›", "mono", 14, MID, "right");
+    b.hit("nav:devices", 524, 534, 692, 54, "Switch speaker");
+
+    // Crisp hairline divider beneath Hero
+    b.hairline(MARGIN, 636, 1216);
+
+    // 3. Clean Scrubber Bar (ZERO ruler tick marks, NO box outline, handled via CanvasTap!)
     let bx = PROGRESS_BAR_X as i16;
+    let by = PROGRESS_BAR_Y as i16;
     let bw = PROGRESS_BAR_W;
-    b.fill(bx, 756, bw, 20, PARCHMENT);
-    b.stroke(bx, 756, bw, 20, 2, INK);
+    b.text(MARGIN, 700, 96, 32, format_ms(pos_ms), "mono", 19, INK, "left");
+    b.text(1120, 700, 96, 32, format_ms(dur_ms), "mono", 19, MUTED, "right");
+
+    b.fill(bx, by, bw, 8, SOFT);
     let fill_w = if dur_ms > 0 {
         ((pos_ms.min(dur_ms) * u64::from(bw)) / dur_ms) as u16
     } else {
         0
     };
     if fill_w > 0 {
-        b.fill(bx, 756, fill_w, 20, INK);
+        b.fill(bx, by, fill_w, 8, INK);
     }
-    let knob_x = (bx + fill_w as i16).clamp(bx + 10, bx + bw as i16 - 10);
-    b.circle(knob_x, 766, 15, PAPER, true, 1);
-    b.circle(knob_x, 766, 15, INK, false, 3);
-    b.circle(knob_x, 766, 5, INK, true, 1);
+    let knob_x = (bx + fill_w as i16).clamp(bx + 13, bx + bw as i16 - 13);
+    // r=13 stays on tiny_skia smooth vector path (matches crisp volume thumb below!)
+    b.circle(knob_x, by + 4, 13, PAPER, true, 1);
+    b.circle(knob_x, by + 4, 13, INK, false, 3);
 
-    // Subtle quarter tick marks above the rail (keeps caption below clean & uncrowded)
-    for q in 1..4u16 {
-        let tx = bx + ((bw * q) / 4) as i16;
-        b.line(tx, 742, tx, 750, 1, RULE);
+    let seek_hint = if state.sleep_timer != SleepTimer::Off {
+        format!("Tap bar to seek  ·  Sleep {}", state.sleep_remaining_label(now_ms))
+    } else {
+        "Tap bar to seek".into()
+    };
+    b.text(bx, 746, bw, 24, seek_hint, "mono", 14, MUTED, "center");
+
+    // 4. Spacious Tactile Transport Row (calm side buttons + bold solid-ink center Play/Pause)
+    draw_transport_btn(b, "ctl:prev", MARGIN, 824, 186, 132, "prev", "Prev");
+    draw_transport_btn(b, "ctl:back15", 254, 824, 186, 132, "rw", "-15s");
+
+    b.fill(468, 812, 328, 156, INK);
+    if state.is_playing {
+        vec_pause(b, 606, 840, 52, PAPER);
+    } else {
+        vec_play(b, 606, 840, 52, PAPER);
     }
     b.text(
-        160,
-        794,
-        944,
-        24,
-        format!(
-            "TAP PROGRESS BAR TO SEEK   ·   SLEEP: {}   ·   QUEUE: {} UP NEXT",
-            state.sleep_remaining_label(now_ms),
-            state.queue_items.len()
-        ),
-        "mono",
-        15,
-        MUTED,
-        "center",
-    );
-
-    // 3. Tactile Transport Deck (y=844..1000)
-    // Prev (48, 856, 186x132)
-    draw_transport_btn(b, "ctl:prev", 48, 856, 186, 132, IC_PREV, "PREV", false);
-    // -15s (250, 856, 186x132)
-    draw_transport_btn(b, "ctl:back15", 250, 856, 186, 132, IC_RW15, "-15s", false);
-
-    // Bold Primary PLAY / PAUSE (452, 844, 360x156)
-    b.fill(452, 844, 360, 156, INK);
-    b.stroke(452, 844, 360, 156, 3, INK);
-    b.icon(
-        "icons_light.png",
-        if state.is_playing { ICL_PAUSE } else { ICL_PLAY },
-        602,
-        866,
-        60,
-    );
-    b.text(
-        460,
-        940,
-        344,
-        38,
+        476,
+        910,
+        312,
+        34,
         if state.is_playing { "PAUSE" } else { "PLAY" },
         "sans",
-        26,
+        21,
         PAPER,
         "center",
     );
-    b.hit("ctl:toggle", 452, 844, 360, 156, if state.is_playing { "Pause" } else { "Play" });
+    b.hit("ctl:toggle", 468, 812, 328, 156, if state.is_playing { "Pause" } else { "Play" });
 
-    // +15s / +30s (828, 856, 186x132)
     draw_transport_btn(
         b,
         "ctl:fwd15",
-        828,
-        856,
+        824,
+        824,
         186,
         132,
-        IC_FF15,
+        "ff",
         if is_ep { "+30s" } else { "+15s" },
-        false,
     );
-    // Next (1030, 856, 186x132)
-    draw_transport_btn(b, "ctl:next", 1030, 856, 186, 132, IC_NEXT, "NEXT", false);
+    draw_transport_btn(b, "ctl:next", 1030, 824, 186, 132, "next", "Next");
 
-    // 4. Playback Utility Strip (y=1028..1136) — 4 equal tactile toggles (280x104, gap 16)
-    draw_utility_toggle(
+    // 5. Quiet Flat Utility Row (no heavy outlines!)
+    let u_y: i16 = 1008;
+    let u_w: u16 = 274;
+    let u_h: u16 = 82;
+    draw_utility_pill(
         b,
         "ctl:shuffle",
-        48,
-        1028,
-        280,
-        104,
-        IC_SHUFFLE,
-        if state.shuffle { "SHUFFLE · ON" } else { "SHUFFLE · OFF" },
+        MARGIN,
+        u_y,
+        u_w,
+        u_h,
+        "shuffle",
+        if state.shuffle { "Shuffle · On" } else { "Shuffle" },
         state.shuffle,
     );
-    let rep_icon = if state.repeat == RepeatMode::Track {
-        IC_REPEAT_1
-    } else {
-        IC_REPEAT
-    };
-    draw_utility_toggle(
+    draw_utility_pill(
         b,
         "ctl:repeat",
-        344,
-        1028,
-        280,
-        104,
-        rep_icon,
-        &format!("REPEAT · {}", state.repeat.short_label()),
+        346,
+        u_y,
+        u_w,
+        u_h,
+        match state.repeat {
+            RepeatMode::Track => "repeat1",
+            _ => "repeat",
+        },
+        match state.repeat {
+            RepeatMode::Off => "Repeat",
+            RepeatMode::Context => "Repeat · All",
+            RepeatMode::Track => "Repeat · 1",
+        },
         state.repeat != RepeatMode::Off,
     );
-    let is_ep = state.current_track.as_ref().is_some_and(|t| t.is_episode);
     if is_ep {
-        b.fill(640, 1028, 280, 104, PARCHMENT);
-        b.stroke(640, 1028, 280, 104, 1, RULE);
-        b.text(648, centered_y(1028, 104, 17), 264, 28, "LIKES · N/A (PODCAST)", "mono", 16, MUTED, "center");
+        b.fill(644, u_y, u_w, u_h, PARCHMENT);
+        b.text(652, centered_y(u_y, u_h, 16), u_w - 16, 26, "Podcast", "sans", 16, MUTED, "center");
     } else {
-        draw_utility_toggle(
+        draw_utility_pill(
             b,
             "ctl:like",
-            640,
-            1028,
-            280,
-            104,
-            if state.current_liked { IC_HEART_FILL } else { IC_HEART },
-            if state.current_liked { "LIKED · SAVED" } else { "SAVE TRACK" },
+            644,
+            u_y,
+            u_w,
+            u_h,
+            if state.current_liked { "heart_fill" } else { "heart" },
+            if state.current_liked { "Saved" } else { "Save" },
             state.current_liked,
         );
     }
-    draw_utility_toggle(
+    draw_utility_pill(
         b,
         "ctl:sleep",
-        936,
-        1028,
-        280,
-        104,
-        IC_MOON,
-        &format!("SLEEP · {}", state.sleep_remaining_label(now_ms)),
+        942,
+        u_y,
+        u_w,
+        u_h,
+        "moon",
+        &if state.sleep_timer == SleepTimer::Off {
+            "Sleep".into()
+        } else {
+            format!("Sleep · {}", state.sleep_remaining_label(now_ms))
+        },
         state.sleep_timer != SleepTimer::Off,
     );
 
-    // 5. Volume Console (y=1168..1284) — bar handled via CanvasTap!
-    b.fill(48, 1168, 1168, 116, PARCHMENT);
-    b.stroke(48, 1168, 1168, 116, 2, INK);
-
-    b.button("ctl:vol_down", 68, 1188, 148, 76, "VOL -10", false, 18);
-    let muted = state.volume_percent == 0;
-    b.fill(232, 1188, 148, 76, if muted { INK } else { PAPER });
-    if !muted {
-        b.stroke(232, 1188, 148, 76, 2, INK);
-    }
-    b.icon("icons.png", if muted { IC_MUTE } else { IC_VOL }, 246, 1208, 36);
-    b.text(
-        288,
-        centered_y(1188, 76, 18),
-        84,
-        28,
-        if muted { "MUTED" } else { "MUTE" },
-        "sans",
-        18,
-        if muted { PAPER } else { INK },
-        "left",
-    );
-    b.hit("ctl:mute", 232, 1188, 148, 76, "Mute Toggle");
-
-    // Volume bar ticks (visual + CanvasTap target x=416..892)
+    // 6. Clean Volume Row (NO outer wrapper box, NO tick marks, smooth bar via CanvasTap!)
+    let vy = VOLUME_BAR_Y as i16;
     let vx = VOLUME_BAR_X as i16;
     let vw = VOLUME_BAR_W;
-    b.fill(vx, 1214, vw, 24, PAPER);
-    b.stroke(vx, 1214, vw, 24, 2, INK);
+
+    // − button
+    b.fill(MARGIN, 1144, 92, 64, PAPER);
+    b.stroke(MARGIN, 1144, 92, 64, 1, LIGHT_RULE);
+    vec_minus(b, MARGIN + 46, 1176, 10, DARK);
+    b.hit("ctl:vol_down", MARGIN, 1144, 92, 64, "Volume down");
+
+    // Smooth volume track
+    b.fill(vx, vy, vw, 8, SOFT);
     let vfill = ((u32::from(state.volume_percent) * u32::from(vw)) / 100) as u16;
     if vfill > 0 {
-        b.fill(vx, 1214, vfill, 24, INK);
-    }
-    for step in 1..10u16 {
-        let tx = vx + ((vw * step) / 10) as i16;
-        b.line(tx, 1244, tx, 1254, 1, MUTED);
+        b.fill(vx, vy, vfill, 8, INK);
     }
     let vknob = (vx + vfill as i16).clamp(vx + 8, vx + vw as i16 - 8);
-    b.circle(vknob, 1226, 14, PAPER, true, 1);
-    b.circle(vknob, 1226, 14, INK, false, 3);
-    b.text(vx, 1182, vw, 22, "TAP BAR TO SET VOLUME", "mono", 14, MUTED, "center");
+    b.circle(vknob, vy + 4, 12, PAPER, true, 1);
+    b.circle(vknob, vy + 4, 12, INK, false, 3);
 
+    // Percentage
     b.text(
-        916,
-        centered_y(1188, 76, 26),
-        112,
-        40,
+        864,
+        centered_y(1144, 64, 19),
+        88,
+        30,
         format!("{}%", state.volume_percent),
         "mono",
-        26,
+        19,
         INK,
         "right",
     );
-    b.button("ctl:vol_up", 1048, 1188, 148, 76, "VOL +10", false, 18);
 
-    // 6. Quick Context Strip (y=1312..1512)
-    // Left Card: Synced Lyrics Peek
-    b.fill(48, 1312, 574, 200, PAPER);
-    b.stroke(48, 1312, 574, 200, 2, INK);
-    b.icon("icons_nav.png", NAV_LYRICS, 72, 1330, 32);
-    b.text(114, 1332, 340, 26, "SYNCED LYRICS", "mono", 16, MID, "left");
-    b.text(468, 1332, 134, 26, "OPEN ›", "mono", 16, INK, "right");
-    b.line(72, 1368, 598, 1368, 1, RULE);
+    // + button
+    b.fill(974, 1144, 92, 64, PAPER);
+    b.stroke(974, 1144, 92, 64, 1, LIGHT_RULE);
+    vec_plus(b, 974 + 46, 1176, 10, DARK);
+    b.hit("ctl:vol_up", 974, 1144, 92, 64, "Volume up");
 
+    // Mute toggle
+    let muted = state.volume_percent == 0;
+    b.fill(1086, 1144, 130, 64, if muted { INK } else { PAPER });
+    if !muted {
+        b.stroke(1086, 1144, 130, 64, 1, LIGHT_RULE);
+    }
+    vec_volume(b, 1102, 1163, 26, if muted { PAPER } else { DARK }, muted);
+    b.text(
+        1136,
+        centered_y(1144, 64, 17),
+        70,
+        28,
+        if muted { "Muted" } else { "Mute" },
+        "sans",
+        17,
+        if muted { PAPER } else { DARK },
+        "left",
+    );
+    b.hit("ctl:mute", 1086, 1144, 130, 64, "Toggle mute");
+
+    // 7. Airy Lyrics & Up Next Footer (hairline rules ONLY — ZERO double boxes!)
+    b.hairline(MARGIN, 1254, 1216);
+    b.line(632, 1278, 632, 1492, 1, LIGHT_RULE);
+
+    // Left: Lyrics Peek
+    b.text(MARGIN, 1280, 340, 24, "LYRICS", "mono", 14, MUTED, "left");
+    b.text(468, 1280, 136, 24, "Open ›", "mono", 14, INK, "right");
     let (cur_line, nxt_line) = match &state.current_lyrics {
         Some(lyr) if !lyr.lines.is_empty() => {
             if let Some(idx) = active_line_index(&lyr.lines, pos_ms) {
@@ -1072,156 +1256,164 @@ fn draw_now_playing(b: &mut Builder, state: &AppState, mode_badge: &str, now_ms:
                 )
             }
         }
-        _ => ("Tap to fetch synced LRCLIB lyrics", "Tap any timestamped line to seek Spotify"),
+        _ => ("Tap to load synced lyrics", "Tap any line to jump to that moment"),
     };
-    b.text_wrap(72, 1384, 526, 62, cur_line, "serif", 24, INK, "left", 2);
-    b.text(72, 1458, 526, 30, nxt_line, "serif", 19, MUTED, "left");
-    b.hit("nav:lyrics", 48, 1312, 574, 200, "Open Lyrics Reader");
+    b.text_wrap(MARGIN, 1320, 556, 78, cur_line, "serif", 25, INK, "left", 2);
+    b.text(MARGIN, 1412, 556, 32, nxt_line, "serif", 19, MUTED, "left");
+    b.hit("nav:lyrics", MARGIN, 1270, 556, 232, "Open Lyrics");
 
-    // Right Card: Up Next & Quick Actions (non-overlapping top info + bottom buttons)
-    b.fill(642, 1312, 574, 200, PAPER);
-    b.stroke(642, 1312, 574, 200, 2, INK);
-    b.icon("icons.png", IC_QUEUE, 666, 1330, 32);
-    b.text(708, 1332, 340, 26, "UP NEXT IN QUEUE", "mono", 16, MID, "left");
-    b.text(1062, 1332, 134, 26, "QUEUE ›", "mono", 16, INK, "right");
-    b.line(666, 1368, 1192, 1368, 1, RULE);
+    // Right: Up Next + Quick Actions (strict non-overlapping regions!)
+    b.text(660, 1280, 340, 24, "UP NEXT", "mono", 14, MUTED, "left");
+    b.text(1080, 1280, 136, 24, "Queue ›", "mono", 14, INK, "right");
     if let Some(next_item) = state.queue_items.first() {
-        b.text(666, 1378, 526, 30, &next_item.track.name, "serif", 22, INK, "left");
-        b.text(666, 1406, 526, 24, &next_item.track.artists, "sans", 17, MUTED, "left");
+        b.text(660, 1320, 556, 34, &next_item.track.name, "serif", 25, INK, "left");
+        b.text(660, 1360, 556, 28, &next_item.track.artists, "sans", 18, MUTED, "left");
     } else {
-        b.text(666, 1386, 526, 30, "Queue is empty — browse Library or Search", "sans", 19, MUTED, "left");
+        b.text(660, 1328, 556, 34, "Queue is empty", "serif", 22, MUTED, "left");
     }
-    b.hit("nav:queue", 642, 1312, 574, 118, "Open Queue");
+    b.hit("nav:queue", 660, 1270, 556, 138, "Open Queue");
 
     if is_ep {
-        for (bx, lbl) in [(666i16, "Playlists: N/A"), (938i16, "Radio: N/A")] {
-            b.fill(bx, 1438, 254, 58, PARCHMENT);
-            b.stroke(bx, 1438, 254, 58, 1, RULE);
-            b.text(bx + 6, centered_y(1438, 58, 17), 242, 26, lbl, "sans", 17, MUTED, "center");
-        }
+        b.fill(660, 1428, 268, 58, PARCHMENT);
+        b.text(668, centered_y(1428, 58, 16), 252, 26, "Playlists N/A", "sans", 16, MUTED, "center");
+        b.fill(948, 1428, 268, 58, PARCHMENT);
+        b.text(956, centered_y(1428, 58, 16), 252, 26, "Radio N/A", "sans", 16, MUTED, "center");
     } else {
-        b.button("open:add_to_playlist", 666, 1438, 254, 58, "+ Add to Playlist", false, 18);
-        b.button("radio:current", 938, 1438, 254, 58, "Start Track Radio", false, 18);
+        b.pill_btn("open:add_to_playlist", 660, 1428, 268, 58, "+ Add to Playlist", false, 17);
+        b.pill_btn("radio:current", 948, 1428, 268, 58, "Start Radio", false, 17);
     }
 }
 
-fn draw_transport_btn(
-    b: &mut Builder,
-    id: &str,
-    x: i16,
-    y: i16,
-    w: u16,
-    h: u16,
-    icon_idx: u16,
-    label: &str,
-    active: bool,
-) {
-    b.fill(x, y, w, h, if active { INK } else { PAPER });
-    b.stroke(x, y, w, h, 2, INK);
-    b.icon("icons.png", icon_idx, x + ((w - 48) / 2) as i16, y + 24, 48);
-    b.text(x + 8, y + 84, w.saturating_sub(16), 28, label, "mono", 17, if active { PAPER } else { DARK }, "center");
+fn draw_transport_btn(b: &mut Builder, id: &str, x: i16, y: i16, w: u16, h: u16, kind: &str, label: &str) {
+    b.fill(x, y, w, h, PAPER);
+    b.stroke(x, y, w, h, 1, LIGHT_RULE);
+    let ix = x + (w as i16 - 38) / 2;
+    let iy = y + 26;
+    match kind {
+        "prev" => vec_prev(b, ix, iy, 38, INK),
+        "next" => vec_next(b, ix, iy, 38, INK),
+        "rw" => vec_rw(b, ix, iy, 38, INK),
+        "ff" => vec_ff(b, ix, iy, 38, INK),
+        _ => {}
+    }
+    b.text(x + 8, y + 84, w.saturating_sub(16), 26, label, "sans", 17, DARK, "center");
     b.hit(id, x, y, w, h, label);
 }
 
-fn draw_utility_toggle(
+#[allow(clippy::too_many_arguments)]
+fn draw_utility_pill(
     b: &mut Builder,
     id: &str,
     x: i16,
     y: i16,
     w: u16,
     h: u16,
-    icon_idx: u16,
+    kind: &str,
     label: &str,
     active: bool,
 ) {
-    b.fill(x, y, w, h, if active { SOFT } else { PAPER });
-    b.stroke(x, y, w, h, if active { 3 } else { 1 }, if active { INK } else { RULE });
+    let bg = if active { SOFT } else { PARCHMENT };
+    b.fill(x, y, w, h, bg);
     if active {
-        b.fill(x, y, 10, h, INK);
+        b.fill(x, y + h as i16 - 4, w, 4, INK);
     }
-    b.icon("icons.png", icon_idx, x + 26, y + 32, 40);
-    b.text(x + 76, centered_y(y, h, 18), w.saturating_sub(88), 28, label, "mono", 17, INK, "left");
+    let fg = if active { INK } else { DARK };
+    let ix = x + 28;
+    let iy = y + (h as i16 - 26) / 2;
+    match kind {
+        "shuffle" => vec_shuffle(b, ix, iy, 26, fg),
+        "repeat" => vec_repeat(b, ix, iy, 26, fg, false),
+        "repeat1" => vec_repeat(b, ix, iy, 26, fg, true),
+        "heart" => vec_heart(b, ix, iy, 26, fg, false),
+        "heart_fill" => vec_heart(b, ix, iy, 26, fg, true),
+        "moon" => vec_moon(b, ix, iy, 26, fg, bg),
+        _ => {}
+    }
+    b.text(x + 70, centered_y(y, h, 18), w.saturating_sub(86), 28, label, "sans", 18, fg, "left");
     b.hit(id, x, y, w, h, label);
 }
 
 // ---------------- Add-to-Playlist Picker Modal ----------------
 
 fn draw_add_to_playlist_modal(b: &mut Builder, state: &AppState) {
-    b.fill(48, 192, 1168, 1320, PAPER);
-    b.stroke(48, 192, 1168, 1320, 3, INK);
+    b.fill(MARGIN, 192, CONTENT_W, 1316, PAPER);
+    b.stroke(MARGIN, 192, CONTENT_W, 1316, 2, INK);
     let title = state
         .current_track
         .as_ref()
-        .map(|t| format!("ADD \"{}\" TO PLAYLIST", t.name))
-        .unwrap_or_else(|| "ADD TO PLAYLIST".into());
-    b.text(80, 224, 900, 44, title, "display", 30, INK, "left");
-    b.button("modal:close", 1016, 214, 168, 64, "Cancel", false, 20);
-    b.line(80, 294, 1184, 294, 2, INK);
+        .map(|t| format!("Add \"{}\" to playlist", t.name))
+        .unwrap_or_else(|| "Add to playlist".into());
+    b.text(84, 224, 900, 44, title, "display", 30, INK, "left");
+    b.quiet_btn("modal:close", 1016, 214, 164, 62, "Cancel", 19);
+    b.hairline(84, 294, 1180);
 
     if state.playlists.is_empty() {
-        b.text(80, 360, 1100, 48, "No playlists available. Create one in Library → Playlists.", "serif", 24, MUTED, "center");
+        b.text(
+            84,
+            400,
+            1096,
+            48,
+            "No playlists yet — create one in Library.",
+            "serif",
+            24,
+            MUTED,
+            "center",
+        );
         return;
     }
     let per_page = 7usize;
     let total_pages = state.playlists.len().div_ceil(per_page).max(1);
     let page = state.add_to_playlist_page.min(total_pages - 1);
     let start = page * per_page;
-    let mut y: i16 = 320;
+    let mut y: i16 = 318;
     for (off, pl) in state.playlists.iter().skip(start).take(per_page).enumerate() {
         let i = start + off;
-        b.fill(80, y, 1104, 116, PAPER);
-        b.stroke(80, y, 1104, 116, 1, INK);
-        b.text(108, y + 22, 820, 38, &pl.name, "serif", 26, INK, "left");
+        b.text(84, y + 20, 840, 38, &pl.name, "serif", 26, INK, "left");
         b.text(
-            108,
-            y + 66,
-            820,
-            28,
-            format!("{} tracks  ·  {}", pl.track_count, pl.owner),
+            84,
+            y + 64,
+            840,
+            26,
+            format!("{} songs  ·  {}", pl.track_count, pl.owner),
             "mono",
-            17,
+            15,
             MUTED,
             "left",
         );
-        b.button(&format!("pl:add_cur:{i}"), 968, y + 26, 190, 64, "Add Here", true, 20);
-        y += 132;
+        b.pill_btn(&format!("pl:add_cur:{i}"), 988, y + 28, 192, 60, "Add Here", true, 18);
+        y += 126;
+        b.hairline(84, y, 1180);
     }
     if total_pages > 1 {
         draw_pager_bar(b, "modal:prev", "modal:next", page, total_pages, 1420);
     }
 }
 
-// ---------------- Screen 2: Synced Lyrics Reader ----------------
+// ---------------- Screen 2: Calm Lyrics Reader ----------------
 
 fn draw_lyrics(b: &mut Builder, state: &AppState, now_ms: i64) {
     let track = state.current_track.as_ref();
     let pos_ms = state.estimated_progress_ms(now_ms);
 
-    // Header control bar (y=188..280)
-    b.fill(48, 188, 1168, 92, PAPER);
-    b.stroke(48, 188, 1168, 92, 2, INK);
     let hdr_title = track
         .map(|t| format!("{} — {}", t.name, t.artists))
-        .unwrap_or_else(|| "No active track".into());
-    b.text(72, 206, 620, 34, hdr_title, "serif", 24, INK, "left");
+        .unwrap_or_else(|| "Nothing playing".into());
+    b.text(MARGIN, 198, 636, 36, hdr_title, "display", 26, INK, "left");
     let src_tag = match &state.current_lyrics {
-        Some(l) if l.synced => format!("SYNCED · {} · TAP ANY LINE TO SEEK", l.source),
-        Some(l) if l.instrumental => "INSTRUMENTAL TRACK".into(),
-        Some(l) => format!("PLAIN LYRICS · {}", l.source),
-        None => "NO LYRICS LOADED".into(),
+        Some(l) if l.synced => "Synced lyrics  ·  Tap any line to jump",
+        Some(l) if l.instrumental => "Instrumental",
+        Some(_) => "Lyrics",
+        None => "No lyrics loaded",
     };
-    b.text(72, 244, 620, 24, src_tag, "mono", 15, MUTED, "left");
+    b.text(MARGIN, 240, 636, 24, src_tag, "mono", 14, MUTED, "left");
 
-    // Font size pills S / M / L + Follow + Refresh
-    b.chip("lyrics:size:s", 708, 206, 64, 56, "S", matches!(state.lyric_size, crate::state::LyricSize::Small));
-    b.chip("lyrics:size:m", 782, 206, 64, 56, "M", matches!(state.lyric_size, crate::state::LyricSize::Medium));
-    b.chip("lyrics:size:l", 856, 206, 64, 56, "L", matches!(state.lyric_size, crate::state::LyricSize::Large));
-    b.button("lyrics:follow", 936, 206, 122, 56, "Follow", false, 18);
-    b.button("lyrics:refresh", 1070, 206, 126, 56, "Refresh", false, 18);
+    b.chip("lyrics:size:s", 708, 200, 64, 54, "S", matches!(state.lyric_size, LyricSize::Small));
+    b.chip("lyrics:size:m", 782, 200, 64, 54, "M", matches!(state.lyric_size, LyricSize::Medium));
+    b.chip("lyrics:size:l", 856, 200, 64, 54, "L", matches!(state.lyric_size, LyricSize::Large));
+    b.pill_btn("lyrics:follow", 936, 200, 128, 54, "Follow", false, 17);
+    b.quiet_btn("lyrics:refresh", 1076, 200, 140, 54, "Refresh", 17);
 
-    // Lyrics Body (y=296..1360)
-    b.fill(48, 296, 1168, 1068, PAPER);
-    b.stroke(48, 296, 1168, 1068, 1, RULE);
+    b.hairline(MARGIN, 278, 1216);
 
     let per_page = state.lyric_size.lines_per_page();
     let row_h = state.lyric_size.row_h();
@@ -1231,11 +1423,11 @@ fn draw_lyrics(b: &mut Builder, state: &AppState, now_ms: i64) {
 
     if let Some(lyr) = &state.current_lyrics {
         if lyr.lines.is_empty() {
-            b.text(80, 740, 1104, 48, "No lyric lines available.", "serif", 26, MUTED, "center");
+            b.text(MARGIN, 740, CONTENT_W, 48, "No lyric lines available.", "serif", 26, MUTED, "center");
         } else {
             let active_idx = active_line_index(&lyr.lines, pos_ms);
             let start = page * per_page;
-            let mut y: i16 = 324;
+            let mut y: i16 = 304;
             for (offset, line) in lyr.lines.iter().skip(start).take(per_page).enumerate() {
                 let global_idx = start + offset;
                 let is_active = active_idx == Some(global_idx);
@@ -1243,31 +1435,28 @@ fn draw_lyrics(b: &mut Builder, state: &AppState, now_ms: i64) {
                     break;
                 }
                 if is_active {
-                    b.fill(68, y, 1128, row_h - 6, PARCHMENT);
-                    b.fill(68, y, 10, row_h - 6, INK);
+                    b.fill(MARGIN, y, CONTENT_W, row_h - 6, PARCHMENT);
+                    b.fill(MARGIN, y, 5, row_h - 6, INK);
                 }
-                let ts_str = line
-                    .time_ms
-                    .map(format_ms)
-                    .unwrap_or_else(|| "  —  ".into());
+                let ts_str = line.time_ms.map(format_ms).unwrap_or_else(|| "—".into());
                 b.text(
+                    MARGIN + 22,
+                    centered_y(y, row_h - 6, 16),
                     96,
-                    centered_y(y, row_h - 6, 18),
-                    108,
-                    28,
+                    26,
                     ts_str,
                     "mono",
-                    18,
+                    16,
                     if is_active { INK } else { MUTED },
                     "left",
                 );
                 b.text_wrap(
-                    212,
+                    MARGIN + 132,
                     y + 12,
-                    964,
+                    CONTENT_W - 156,
                     row_h - 24,
                     &line.text,
-                    if is_active { "serif" } else { "serif" },
+                    "serif",
                     font_px,
                     if is_active { INK } else { DARK },
                     "left",
@@ -1276,65 +1465,68 @@ fn draw_lyrics(b: &mut Builder, state: &AppState, now_ms: i64) {
                 if let Some(ms) = line.time_ms {
                     b.hit(
                         format!("lyrics:seek:{ms}"),
-                        68,
+                        MARGIN,
                         y,
-                        1128,
+                        CONTENT_W,
                         row_h - 6,
-                        format!("Seek to {}", format_ms(ms)),
+                        format!("Jump to {}", format_ms(ms)),
                     );
                 }
                 y += row_h as i16;
             }
         }
     } else {
-        b.text(80, 680, 1104, 48, "Lyrics not loaded yet.", "display", 32, DARK, "center");
+        b.text(MARGIN, 680, CONTENT_W, 48, "Lyrics not loaded yet.", "display", 32, DARK, "center");
         b.text(
-            80,
+            MARGIN,
             740,
-            1104,
+            CONTENT_W,
             36,
-            "Tap Refresh above to query LRCLIB for synced lyrics.",
+            "Tap Refresh above to look up synced lyrics.",
             "sans",
-            22,
+            21,
             MUTED,
             "center",
         );
     }
 
-    // Pagination + Mini Playback Bar (y=1380..1516)
-    draw_pager_bar(b, "lyrics:prev", "lyrics:next", page, total_pages, 1380);
+    draw_pager_bar(b, "lyrics:prev", "lyrics:next", page, total_pages, 1372);
+    b.hairline(MARGIN, 1446, 1216);
+
     let dur_ms = track.map(|t| t.duration_ms).unwrap_or(0);
-    b.fill(48, 1446, 1168, 70, PARCHMENT);
-    b.stroke(48, 1446, 1168, 70, 2, INK);
-    b.button("ctl:prev", 60, 1455, 112, 52, "Prev", false, 18);
-    b.button(
+    b.quiet_btn("ctl:prev", MARGIN, 1460, 118, 56, "Prev", 18);
+    b.pill_btn(
         "ctl:toggle",
-        184,
-        1455,
+        180,
+        1460,
         152,
-        52,
+        56,
         if state.is_playing { "Pause" } else { "Play" },
         true,
         18,
     );
-    b.button("ctl:next", 348, 1455, 112, 52, "Next", false, 18);
+    b.quiet_btn("ctl:next", 346, 1460, 118, 56, "Next", 18);
     b.text(
-        484,
-        centered_y(1446, 70, 19),
-        708,
-        30,
-        format!("{} / {}   ·   {}", format_ms(pos_ms), format_ms(dur_ms), if state.is_playing { "PLAYING" } else { "PAUSED" }),
+        486,
+        centered_y(1460, 56, 17),
+        730,
+        28,
+        format!(
+            "{} / {}  ·  {}",
+            format_ms(pos_ms),
+            format_ms(dur_ms),
+            if state.is_playing { "Playing" } else { "Paused" }
+        ),
         "mono",
-        19,
-        INK,
+        17,
+        MID,
         "right",
     );
 }
 
-// ---------------- Screen 3: Library & Discovery Explorer ----------------
+// ---------------- Screen 3: Calm Library ----------------
 
 fn draw_library(b: &mut Builder, state: &AppState) {
-    // Sub-tabs row (y=188..258) — 5 tabs, 224x70, gap 12
     let tabs = [
         (LibraryTab::Playlists, "lib:tab:playlists", "Playlists"),
         (LibraryTab::Liked, "lib:tab:liked", "Liked"),
@@ -1349,54 +1541,37 @@ fn draw_library(b: &mut Builder, state: &AppState) {
         DrillKind::Radio => LibraryTab::Top,
         DrillKind::None => state.library_tab,
     };
+    let tab_w: i16 = 230;
     for (i, (tab, id, label)) in tabs.iter().enumerate() {
-        let x = 48 + (i as i16) * (224 + 12);
-        b.button(id, x, 188, 224, 68, label, *tab == active_tab, 20);
+        b.underline_tab(id, MARGIN + (i as i16) * (tab_w + 4), 192, tab_w as u16, 62, label, *tab == active_tab, 20);
     }
+    b.hairline(MARGIN, 256, 1216);
 
-    // Sub-header / Drill-down / Action row (y=270..344)
+    // Sub-header row
     if state.drill_kind != DrillKind::None {
-        b.fill(48, 270, 1168, 72, PARCHMENT);
-        b.stroke(48, 270, 1168, 72, 1, INK);
-        b.button("lib:back", 60, 278, 132, 56, "← Back", false, 18);
-        b.text(210, centered_y(270, 72, 24), 790, 36, &state.drill_title, "display", 26, INK, "left");
+        b.quiet_btn("lib:back", MARGIN, 274, 132, 54, "← Back", 17);
+        b.text(204, centered_y(274, 54, 24), 800, 36, &state.drill_title, "display", 26, INK, "left");
         if state.drill_kind != DrillKind::Show {
-            b.button("lib:play_drill_all", 1020, 278, 180, 56, "Play All", true, 19);
+            b.pill_btn("lib:play_drill_all", 1030, 274, 186, 54, "Play All", true, 18);
         }
     } else if state.library_tab == LibraryTab::Playlists {
-        b.fill(48, 270, 1168, 72, PARCHMENT);
-        b.stroke(48, 270, 1168, 72, 1, RULE);
         let pl_tot = state.playlists_total.max(state.playlists.len());
         let pl_msg = if pl_tot > state.playlists.len() {
             let a = state.playlists_offset + 1;
             let z = state.playlists_offset + state.playlists.len();
-            format!("{pl_tot} playlists (loaded {a}–{z})")
+            format!("{pl_tot} playlists (showing {a}–{z})")
         } else {
-            format!("{pl_tot} playlists in your library")
+            format!("{pl_tot} playlists")
         };
-        b.text(
-            72,
-            centered_y(270, 72, 19),
-            800,
-            30,
-            pl_msg,
-            "mono",
-            18,
-            DARK,
-            "left",
-        );
-        b.button("__search__:create_playlist", 936, 278, 264, 56, "+ New Playlist", true, 19);
+        b.text(MARGIN, centered_y(274, 54, 17), 820, 28, pl_msg, "mono", 16, MUTED, "left");
+        b.pill_btn("__search__:create_playlist", 960, 274, 256, 54, "+ New Playlist", true, 18);
     } else if state.library_tab == LibraryTab::Top {
-        b.fill(48, 270, 1168, 72, PARCHMENT);
-        b.stroke(48, 270, 1168, 72, 1, RULE);
-        b.chip("lib:top_tracks", 64, 280, 148, 52, "Tracks", !state.top_show_artists);
-        b.chip("lib:top_artists", 224, 280, 148, 52, "Artists", state.top_show_artists);
-        b.chip("lib:range:short", 692, 280, 160, 52, "4 Weeks", state.top_range == TimeRange::ShortTerm);
-        b.chip("lib:range:medium", 864, 280, 164, 52, "6 Months", state.top_range == TimeRange::MediumTerm);
-        b.chip("lib:range:long", 1040, 280, 160, 52, "All Time", state.top_range == TimeRange::LongTerm);
+        b.chip("lib:top_tracks", MARGIN, 276, 144, 50, "Songs", !state.top_show_artists);
+        b.chip("lib:top_artists", 204, 276, 144, 50, "Artists", state.top_show_artists);
+        b.chip("lib:range:short", 704, 276, 160, 50, "4 Weeks", state.top_range == TimeRange::ShortTerm);
+        b.chip("lib:range:medium", 876, 276, 164, 50, "6 Months", state.top_range == TimeRange::MediumTerm);
+        b.chip("lib:range:long", 1052, 276, 164, 50, "All Time", state.top_range == TimeRange::LongTerm);
     } else {
-        b.fill(48, 270, 1168, 72, PARCHMENT);
-        b.stroke(48, 270, 1168, 72, 1, RULE);
         let msg = match state.library_tab {
             LibraryTab::Liked => {
                 let lt = state.liked_total.max(state.liked_tracks.len());
@@ -1412,10 +1587,10 @@ fn draw_library(b: &mut Builder, state: &AppState) {
             LibraryTab::Podcasts => format!("{} followed shows", state.shows.len()),
             _ => String::new(),
         };
-        b.text(72, centered_y(270, 72, 19), 900, 30, msg, "mono", 18, DARK, "left");
+        b.text(MARGIN, centered_y(274, 54, 17), 900, 28, msg, "mono", 16, MUTED, "left");
     }
+    b.hairline(MARGIN, 344, 1216);
 
-    // List rows (y=360..1436, 6 cards x 162px + 14px gap = 1042px)
     let per_page = 6usize;
     let total_items = match state.drill_kind {
         DrillKind::Playlist | DrillKind::Album | DrillKind::Radio => state.drill_tracks.len(),
@@ -1444,17 +1619,25 @@ fn draw_library(b: &mut Builder, state: &AppState) {
     };
 
     if total_items == 0 {
-        b.fill(48, 368, 1168, 220, PAPER);
-        b.stroke(48, 368, 1168, 220, 1, RULE);
-        b.text(80, 444, 1104, 42, "Nothing here yet — tap Sync or explore Search.", "serif", 24, MUTED, "center");
+        b.text(
+            MARGIN,
+            520,
+            CONTENT_W,
+            44,
+            "Nothing here yet — tap Sync or explore Search.",
+            "serif",
+            24,
+            MUTED,
+            "center",
+        );
     }
 
-    let mut y: i16 = 364;
+    let mut y: i16 = 358;
     match state.drill_kind {
         DrillKind::Playlist | DrillKind::Album | DrillKind::Radio => {
             for (offset, tr) in state.drill_tracks.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + offset;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &format!("{}. {}", idx + 1, tr.name),
@@ -1465,56 +1648,56 @@ fn draw_library(b: &mut Builder, state: &AppState) {
                     Some((&format!("drill:q:{idx}"), "+ Queue")),
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         DrillKind::Show => {
             for (offset, ep) in state.drill_episodes.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + offset;
                 let progress = if ep.fully_played {
-                    Some((100, "PLAYED".to_string()))
+                    Some((100, "Played".to_string()))
                 } else if ep.duration_ms > 0 && ep.resume_position_ms > 0 {
                     let pct = ((ep.resume_position_ms * 100) / ep.duration_ms).min(100) as u8;
-                    Some((pct, format!("RESUME {}", format_ms(ep.resume_position_ms))))
+                    Some((pct, format!("Resume {}", format_ms(ep.resume_position_ms))))
                 } else {
                     None
                 };
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &ep.name,
                     &format!("{}  ·  {}", ep.release_date, format_ms(ep.duration_ms)),
-                    &progress.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| "UNPLAYED".into()),
+                    &progress.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| "Unplayed".into()),
                     &format!("ep:play:{idx}"),
                     if ep.resume_position_ms > 0 && !ep.fully_played { "Resume" } else { "Play" },
                     None,
                     progress.map(|p| p.0),
                 );
-                y += 174;
+                y += 176;
             }
         }
         DrillKind::None => match state.library_tab {
             LibraryTab::Playlists => {
                 for (offset, pl) in state.playlists.iter().skip(start).take(per_page).enumerate() {
                     let idx = start + offset;
-                    draw_list_card(
+                    draw_list_row(
                         b,
                         y,
                         &pl.name,
                         &format!("{}  ·  {}", pl.owner, pl.description),
-                        &format!("{} TRACKS", pl.track_count),
+                        &format!("{} songs", pl.track_count),
                         &format!("pl:open:{idx}"),
                         "Open",
                         Some((&format!("pl:play:{idx}"), "Play")),
                         None,
                     );
-                    y += 174;
+                    y += 176;
                 }
             }
             LibraryTab::Liked => {
                 for (offset, tr) in state.liked_tracks.iter().skip(start).take(per_page).enumerate() {
                     let idx = start + offset;
-                    draw_list_card(
+                    draw_list_row(
                         b,
                         y,
                         &tr.name,
@@ -1522,51 +1705,51 @@ fn draw_library(b: &mut Builder, state: &AppState) {
                         &format_ms(tr.duration_ms),
                         &format!("liked:play:{idx}"),
                         "Play",
-                        Some((&format!("liked:unlike:{idx}"), "Unlike")),
+                        Some((&format!("liked:unlike:{idx}"), "Remove")),
                         None,
                     );
-                    y += 174;
+                    y += 176;
                 }
             }
             LibraryTab::Albums => {
                 for (offset, alb) in state.albums.iter().skip(start).take(per_page).enumerate() {
                     let idx = start + offset;
-                    draw_list_card(
+                    draw_list_row(
                         b,
                         y,
                         &alb.name,
                         &format!("{}  ·  {}", alb.artist, alb.year),
-                        &format!("{} TRACKS", alb.track_count),
+                        &format!("{} songs", alb.track_count),
                         &format!("alb:open:{idx}"),
                         "Open",
                         Some((&format!("alb:play:{idx}"), "Play")),
                         None,
                     );
-                    y += 174;
+                    y += 176;
                 }
             }
             LibraryTab::Podcasts => {
                 for (offset, show) in state.shows.iter().skip(start).take(per_page).enumerate() {
                     let idx = start + offset;
-                    draw_list_card(
+                    draw_list_row(
                         b,
                         y,
                         &show.name,
                         &show.publisher,
-                        &format!("{} EPISODES", show.episode_count),
+                        &format!("{} episodes", show.episode_count),
                         &format!("show:open:{idx}"),
                         "Episodes",
                         None,
                         None,
                     );
-                    y += 174;
+                    y += 176;
                 }
             }
             LibraryTab::Top => {
                 if state.top_show_artists {
                     for (offset, art) in state.top_artists.iter().skip(start).take(per_page).enumerate() {
                         let idx = start + offset;
-                        draw_list_card(
+                        draw_list_row(
                             b,
                             y,
                             &format!("{}. {}", idx + 1, art.name),
@@ -1577,12 +1760,12 @@ fn draw_library(b: &mut Builder, state: &AppState) {
                             None,
                             None,
                         );
-                        y += 174;
+                        y += 176;
                     }
                 } else {
                     for (offset, tr) in state.top_tracks.iter().skip(start).take(per_page).enumerate() {
                         let idx = start + offset;
-                        draw_list_card(
+                        draw_list_row(
                             b,
                             y,
                             &format!("{}. {}", idx + 1, tr.name),
@@ -1593,33 +1776,33 @@ fn draw_library(b: &mut Builder, state: &AppState) {
                             Some((&format!("top_tr:radio:{idx}"), "Radio")),
                             None,
                         );
-                        y += 174;
+                        y += 176;
                     }
                 }
             }
         },
     }
 
-    draw_pager_bar(b, "lib:prev", "lib:next", page, total_pages, 1456);
+    draw_pager_bar(b, "lib:prev", "lib:next", page, total_pages, 1454);
 }
 
-// ---------------- Screen 4: Universal Search & Reading Moods ----------------
+// ---------------- Screen 4: Search & Reading Moods ----------------
 
 fn draw_search(b: &mut Builder, state: &AppState) {
-    // Tactile search input bar (y=188..272)
-    b.fill(48, 188, 1168, 84, PAPER);
-    b.stroke(48, 188, 1168, 84, 3, INK);
-    b.icon("icons.png", IC_SEARCH, 70, 208, 44);
+    // Clean single search input bar
+    b.fill(MARGIN, 196, CONTENT_W, 78, PAPER);
+    b.stroke(MARGIN, 196, CONTENT_W, 78, 2, INK);
+    draw_nav_icon(b, NavIcon::Search, 72, 220, 30, INK);
     let (txt, col) = if state.search_query.is_empty() {
-        ("Tap to search songs, albums, artists, playlists, podcasts...", MUTED)
+        ("Search songs, albums, artists, playlists, podcasts...", MUTED)
     } else {
         (state.search_query.as_str(), INK)
     };
-    b.text(128, centered_y(188, 84, 24), 920, 38, txt, "sans", 24, col, "left");
-    b.text(1062, centered_y(188, 84, 17), 130, 28, "KEYBOARD ›", "mono", 16, MID, "right");
-    b.hit("__search__:spotify_search", 48, 188, 1168, 84, "Search Spotify");
+    b.text(122, centered_y(196, 78, 22), 936, 36, txt, "sans", 22, col, "left");
+    b.text(1070, centered_y(196, 78, 15), 124, 26, "Type ›", "mono", 15, MID, "right");
+    b.hit("__search__:spotify_search", MARGIN, 196, CONTENT_W, 78, "Search Spotify");
 
-    // Filter pills row (y=288..348)
+    // Filter chips
     let filters = [
         (SearchFilter::Track, "search:filter:track"),
         (SearchFilter::Album, "search:filter:album"),
@@ -1629,49 +1812,46 @@ fn draw_search(b: &mut Builder, state: &AppState) {
     ];
     let moods_active = state.show_moods || state.search_query.is_empty();
     for (i, (f, id)) in filters.iter().enumerate() {
-        let x = 48 + (i as i16) * (182 + 10);
-        b.chip(id, x, 288, 182, 56, f.label(), !moods_active && *f == state.search_filter);
+        let x = MARGIN + (i as i16) * (182 + 12);
+        b.chip(id, x, 294, 182, 52, f.label(), !moods_active && *f == state.search_filter);
     }
-    b.chip("search:moods", 1018, 288, 198, 56, "Moods", moods_active);
+    b.chip("search:moods", 1022, 294, 194, 52, "Moods", moods_active);
 
     if moods_active {
-        b.text(48, 372, 600, 34, "CURATED READING MOODS", "mono", 18, MID, "left");
-        b.line(48, 410, 1216, 410, 2, INK);
+        b.text(MARGIN, 380, 600, 28, "READING MOODS", "mono", 15, MUTED, "left");
+        b.hairline(MARGIN, 416, 1216);
 
-        // 2x3 Swiss Grid of Reading Mood cards (572x212 each)
         let moods = demo::reading_moods();
         for (i, mood) in moods.iter().enumerate() {
             let col_i = (i % 2) as i16;
             let row_i = (i / 2) as i16;
-            let x = 48 + col_i * (572 + 24);
-            let y = 432 + row_i * (212 + 20);
-            b.fill(x, y, 572, 212, if i % 2 == 0 { PAPER } else { PARCHMENT });
-            b.stroke(x, y, 572, 212, 2, INK);
-            b.fill(x, y, 12, 212, INK);
-            b.text(x + 36, y + 26, 400, 24, &mood.tag, "mono", 16, MID, "left");
-            b.text(x + 36, y + 60, 504, 46, &mood.title, "display", 32, INK, "left");
-            b.text_wrap(x + 36, y + 114, 504, 48, &mood.subtitle, "sans", 19, DARK, "left", 2);
-            b.text(x + 36, y + 176, 500, 24, "TAP TO PLAY MOOD ›", "mono", 15, INK, "right");
-            b.hit(format!("search:mood:{}", mood.id), x, y, 572, 212, &mood.title);
+            let x = MARGIN + col_i * (568 + 32);
+            let y = 442 + row_i * (204 + 24);
+            b.fill(x, y, 568, 204, PARCHMENT);
+            b.fill(x, y, 4, 204, INK);
+            b.text(x + 32, y + 26, 400, 22, &mood.tag, "mono", 14, MUTED, "left");
+            b.text(x + 32, y + 58, 504, 46, &mood.title, "display", 32, INK, "left");
+            b.text_wrap(x + 32, y + 112, 504, 48, &mood.subtitle, "sans", 18, DARK, "left", 2);
+            b.text(x + 32, y + 166, 504, 22, "Play mood ›", "mono", 14, INK, "right");
+            b.hit(format!("search:mood:{}", mood.id), x, y, 568, 204, &mood.title);
         }
 
-        // Recent searches strip (y=1144..1492)
-        b.text(48, 1146, 600, 32, "RECENT SEARCHES", "mono", 18, MID, "left");
-        b.line(48, 1182, 1216, 1182, 2, INK);
+        b.text(MARGIN, 1146, 600, 28, "RECENT SEARCHES", "mono", 15, MUTED, "left");
+        b.hairline(MARGIN, 1182, 1216);
         for (i, q) in state.recent_searches.iter().take(6).enumerate() {
             let col_i = (i % 2) as i16;
             let row_i = (i / 2) as i16;
-            let x = 48 + col_i * (572 + 24);
+            let x = MARGIN + col_i * (568 + 32);
             let y = 1204 + row_i * 88;
-            b.fill(x, y, 572, 68, PAPER);
-            b.stroke(x, y, 572, 68, 1, INK);
-            b.icon("icons.png", IC_SEARCH, x + 20, y + 18, 32);
-            b.text(x + 64, centered_y(y, 68, 21), 480, 32, q, "sans", 21, INK, "left");
-            b.hit(format!("search:recent:{i}"), x, y, 572, 68, q);
+            draw_nav_icon(b, NavIcon::Search, x + 8, y + 22, 24, MID);
+            b.text(x + 48, centered_y(y, 68, 20), 500, 32, q, "sans", 20, INK, "left");
+            b.hairline(x, y + 72, x + 568);
+            b.hit(format!("search:recent:{i}"), x, y, 568, 68, q);
         }
         return;
     }
 
+    b.hairline(MARGIN, 366, 1216);
     let per_page = 6usize;
     let total = match state.search_filter {
         SearchFilter::Track => state.search_results.tracks.len(),
@@ -1685,18 +1865,16 @@ fn draw_search(b: &mut Builder, state: &AppState) {
     let start = page * per_page;
 
     if total == 0 {
-        b.fill(48, 384, 1168, 220, PAPER);
-        b.stroke(48, 384, 1168, 220, 1, RULE);
-        b.text(80, 466, 1104, 42, "No matching results found.", "serif", 24, MUTED, "center");
+        b.text(MARGIN, 520, CONTENT_W, 44, "No matching results found.", "serif", 24, MUTED, "center");
         return;
     }
 
-    let mut y: i16 = 368;
+    let mut y: i16 = 374;
     match state.search_filter {
         SearchFilter::Track => {
             for (off, tr) in state.search_results.tracks.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &tr.name,
@@ -1707,30 +1885,30 @@ fn draw_search(b: &mut Builder, state: &AppState) {
                     Some((&format!("search:q_tr:{idx}"), "+ Queue")),
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         SearchFilter::Album => {
             for (off, alb) in state.search_results.albums.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &alb.name,
                     &format!("{}  ·  {}", alb.artist, alb.year),
-                    &format!("{} TRACKS", alb.track_count),
+                    &format!("{} songs", alb.track_count),
                     &format!("search:open_alb:{idx}"),
                     "Open",
                     None,
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         SearchFilter::Artist => {
             for (off, art) in state.search_results.artists.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &art.name,
@@ -1741,66 +1919,65 @@ fn draw_search(b: &mut Builder, state: &AppState) {
                     None,
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         SearchFilter::Playlist => {
             for (off, pl) in state.search_results.playlists.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &pl.name,
                     &pl.owner,
-                    &format!("{} TRACKS", pl.track_count),
+                    &format!("{} songs", pl.track_count),
                     &format!("search:open_pl:{idx}"),
                     "Open",
                     None,
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         SearchFilter::Show => {
             for (off, sh) in state.search_results.shows.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &sh.name,
                     &sh.publisher,
-                    &format!("{} EPISODES", sh.episode_count),
+                    &format!("{} episodes", sh.episode_count),
                     &format!("search:open_show:{idx}"),
                     "Open",
                     None,
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
     }
-
-    draw_pager_bar(b, "search:prev", "search:next", page, total_pages, 1456);
+    draw_pager_bar(b, "search:prev", "search:next", page, total_pages, 1454);
 }
 
 // ---------------- Screen 5: Queue & Recently Played ----------------
 
 fn draw_queue(b: &mut Builder, state: &AppState) {
-    b.button("q:tab:up_next", 48, 188, 420, 68, "Up Next Queue", state.queue_tab == QueueTab::UpNext, 21);
-    b.button("q:tab:recent", 484, 188, 420, 68, "Recently Played", state.queue_tab == QueueTab::Recent, 21);
-    b.button("q:refresh", 920, 188, 296, 68, "Refresh", false, 20);
+    b.underline_tab("q:tab:up_next", MARGIN, 192, 340, 62, "Up Next", state.queue_tab == QueueTab::UpNext, 21);
+    b.underline_tab("q:tab:recent", 412, 192, 340, 62, "Recently Played", state.queue_tab == QueueTab::Recent, 21);
+    b.quiet_btn("q:refresh", 1044, 194, 172, 54, "Refresh", 18);
+    b.hairline(MARGIN, 256, 1216);
 
-    // Current track banner (y=272..354)
-    b.fill(48, 272, 1168, 82, PARCHMENT);
-    b.stroke(48, 272, 1168, 82, 2, INK);
-    b.text(72, 286, 200, 22, "NOW PLAYING", "mono", 15, MID, "left");
+    // Calm current track strip
+    b.fill(MARGIN, 274, CONTENT_W, 74, PARCHMENT);
+    b.text(72, 286, 200, 20, "NOW PLAYING", "mono", 13, MUTED, "left");
     let cur = state
         .current_track
         .as_ref()
         .map(|t| format!("{} — {}", t.name, t.artists))
         .unwrap_or_else(|| "Nothing playing".into());
-    b.text(72, 310, 920, 32, cur, "serif", 23, INK, "left");
-    b.button("nav:now_playing", 1020, 286, 178, 54, "Deck ›", false, 18);
+    b.text(72, 308, 920, 30, cur, "serif", 22, INK, "left");
+    b.quiet_btn("nav:now_playing", 1028, 285, 168, 52, "Player ›", 17);
 
     let per_page = 6usize;
     let total = match state.queue_tab {
@@ -1812,9 +1989,7 @@ fn draw_queue(b: &mut Builder, state: &AppState) {
     let start = page * per_page;
 
     if total == 0 {
-        b.fill(48, 384, 1168, 220, PAPER);
-        b.stroke(48, 384, 1168, 220, 1, RULE);
-        b.text(80, 466, 1104, 42, "No tracks in this list yet.", "serif", 24, MUTED, "center");
+        b.text(MARGIN, 520, CONTENT_W, 44, "No songs in this list yet.", "serif", 24, MUTED, "center");
     }
 
     let mut y: i16 = 374;
@@ -1822,7 +1997,7 @@ fn draw_queue(b: &mut Builder, state: &AppState) {
         QueueTab::UpNext => {
             for (off, item) in state.queue_items.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &format!("{}. {}", idx + 1, item.track.name),
@@ -1833,42 +2008,41 @@ fn draw_queue(b: &mut Builder, state: &AppState) {
                     None,
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
         QueueTab::Recent => {
             for (off, item) in state.recent_items.iter().skip(start).take(per_page).enumerate() {
                 let idx = start + off;
-                draw_list_card(
+                draw_list_row(
                     b,
                     y,
                     &item.track.name,
                     &format!("{}  ·  {}", item.track.artists, item.track.album),
-                    &format!("PLAYED {}", item.played_at),
+                    &format!("Played {}", item.played_at),
                     &format!("q:rec_play:{idx}"),
                     "Play",
                     Some((&format!("q:rec_q:{idx}"), "+ Queue")),
                     None,
                 );
-                y += 174;
+                y += 176;
             }
         }
     }
-    draw_pager_bar(b, "q:prev", "q:next", page, total_pages, 1456);
+    draw_pager_bar(b, "q:prev", "q:next", page, total_pages, 1454);
 }
 
-// ---------------- Screen 6: Spotify Connect Device Switcher ----------------
+// ---------------- Screen 6: Devices ----------------
 
 fn draw_devices(b: &mut Builder, state: &AppState) {
-    b.fill(48, 188, 1168, 86, PARCHMENT);
-    b.stroke(48, 188, 1168, 86, 2, INK);
-    b.text(72, 204, 820, 26, "SPOTIFY CONNECT OUTPUTS", "mono", 16, MID, "left");
+    b.text(MARGIN, 198, 820, 24, "SPEAKERS & DEVICES", "mono", 14, MUTED, "left");
     let summary = state
         .active_device()
-        .map(|d| format!("Active: {} ({}%)", d.name, d.volume_percent))
-        .unwrap_or_else(|| "No active Connect device found".into());
-    b.text(72, 232, 820, 32, summary, "serif", 24, INK, "left");
-    b.button("dev:refresh", 956, 202, 240, 58, "Refresh Devices", false, 19);
+        .map(|d| format!("Playing on {} ({}%)", d.name, d.volume_percent))
+        .unwrap_or_else(|| "No active speaker found".into());
+    b.text(MARGIN, 226, 860, 34, summary, "display", 26, INK, "left");
+    b.quiet_btn("dev:refresh", 996, 202, 220, 56, "Refresh Devices", 17);
+    b.hairline(MARGIN, 278, 1216);
 
     let per_page = 4usize;
     let total_pages = state.devices.len().div_ceil(per_page).max(1);
@@ -1876,92 +2050,89 @@ fn draw_devices(b: &mut Builder, state: &AppState) {
     let start = page * per_page;
 
     if state.devices.is_empty() {
-        b.fill(48, 320, 1168, 220, PAPER);
-        b.stroke(48, 320, 1168, 220, 1, RULE);
-        b.text(80, 404, 1104, 42, "Open Spotify on any speaker, phone, or computer and tap Refresh.", "serif", 23, MUTED, "center");
+        b.text(
+            MARGIN,
+            460,
+            CONTENT_W,
+            44,
+            "Open Spotify on any speaker, phone, or computer and tap Refresh.",
+            "serif",
+            23,
+            MUTED,
+            "center",
+        );
     }
 
     let mut y: i16 = 304;
     for (off, dev) in state.devices.iter().skip(start).take(per_page).enumerate() {
         let idx = start + off;
-        let card_h: u16 = 250;
-        b.fill(48, y, 1168, card_h, if dev.is_active { PARCHMENT } else { PAPER });
-        b.stroke(48, y, 1168, card_h, if dev.is_active { 3 } else { 2 }, INK);
+        let card_h: u16 = 240;
         if dev.is_active {
-            b.fill(48, y, 14, card_h, INK);
+            b.fill(MARGIN, y, CONTENT_W, card_h, PARCHMENT);
+            b.fill(MARGIN, y, 5, card_h, INK);
         }
 
-        // Device type badge box
-        let kind_upper = dev.device_type.to_ascii_uppercase();
-        b.fill(84, y + 28, 176, 42, if dev.is_active { INK } else { PARCHMENT });
-        if !dev.is_active {
-            b.stroke(84, y + 28, 176, 42, 1, INK);
-        }
-        b.text(
-            84,
-            centered_y(y + 28, 42, 16),
-            176,
-            24,
-            kind_upper,
-            "mono",
-            16,
-            if dev.is_active { PAPER } else { INK },
-            "center",
-        );
-
-        if dev.is_active {
-            b.fill(276, y + 28, 132, 42, INK);
-            b.text(276, centered_y(y + 28, 42, 16), 132, 24, "ACTIVE", "mono", 16, PAPER, "center");
+        let badge = if dev.is_active {
+            format!("{}  ·  ACTIVE", dev.device_type.to_ascii_uppercase())
         } else if dev.is_restricted {
-            b.fill(276, y + 28, 160, 42, SOFT);
-            b.stroke(276, y + 28, 160, 42, 1, DARK);
-            b.text(276, centered_y(y + 28, 42, 16), 160, 24, "RESTRICTED", "mono", 16, DARK, "center");
-        }
+            format!("{}  ·  VOLUME LOCKED", dev.device_type.to_ascii_uppercase())
+        } else {
+            dev.device_type.to_ascii_uppercase()
+        };
+        b.text(80, y + 30, 760, 24, badge, "mono", 14, if dev.is_active { INK } else { MUTED }, "left");
+        b.text(80, y + 66, 800, 46, &dev.name, "display", 32, INK, "left");
 
-        b.text(84, y + 86, 760, 46, &dev.name, "display", 32, INK, "left");
-
-        // Volume bar inside device card
+        // Smooth minimalist volume bar (no heavy outline!)
         let bar_w: u16 = 460;
-        b.fill(84, y + 162, bar_w, 20, PAPER);
-        b.stroke(84, y + 162, bar_w, 20, 1, if dev.is_restricted { RULE } else { INK });
+        b.fill(80, y + 158, bar_w, 8, SOFT);
         let fill_w = ((u32::from(dev.volume_percent) * u32::from(bar_w)) / 100) as u16;
         if fill_w > 0 {
-            b.fill(84, y + 162, fill_w, 20, if dev.is_restricted { RULE } else { INK });
+            b.fill(80, y + 158, fill_w, 8, if dev.is_restricted { MUTED } else { INK });
         }
-        b.text(560, y + 154, 100, 34, format!("{}%", dev.volume_percent), "mono", 22, if dev.is_restricted { MUTED } else { INK }, "left");
+        b.text(
+            558,
+            y + 144,
+            88,
+            32,
+            format!("{}%", dev.volume_percent),
+            "mono",
+            19,
+            if dev.is_restricted { MUTED } else { INK },
+            "left",
+        );
+
         if dev.is_restricted {
-            for (bx, lbl) in [(680i16, "Vol -10"), (822i16, "Vol +10")] {
-                b.fill(bx, y + 144, 128, 56, PARCHMENT);
-                b.stroke(bx, y + 144, 128, 56, 1, RULE);
-                b.text(bx + 6, centered_y(y + 144, 56, 18), 116, 26, lbl, "sans", 18, MUTED, "center");
-            }
-            b.fill(966, y + 84, 222, 116, PARCHMENT);
-            b.stroke(966, y + 84, 222, 116, 1, RULE);
-            b.text(974, centered_y(y + 84, 116, 20), 206, 30, "Restricted", "sans", 20, MUTED, "center");
+            b.text(952, centered_y(y + 84, 96, 17), 232, 28, "Restricted", "sans", 17, MUTED, "center");
         } else {
-            b.button(&format!("dev:vdown:{idx}"), 680, y + 144, 128, 56, "Vol -10", false, 18);
-            b.button(&format!("dev:vup:{idx}"), 822, y + 144, 128, 56, "Vol +10", false, 18);
-            b.button(
-                &format!("dev:transfer:{idx}"),
-                966,
-                y + 84,
-                222,
-                116,
-                if dev.is_active { "Playing Here" } else { "Transfer Here" },
-                !dev.is_active,
-                20,
-            );
+            b.fill(676, y + 132, 92, 56, PAPER);
+            b.stroke(676, y + 132, 92, 56, 1, LIGHT_RULE);
+            vec_minus(b, 676 + 46, y + 160, 9, DARK);
+            b.hit(format!("dev:vdown:{idx}"), 676, y + 132, 92, 56, "Volume down");
+
+            b.fill(784, y + 132, 92, 56, PAPER);
+            b.stroke(784, y + 132, 92, 56, 1, LIGHT_RULE);
+            vec_plus(b, 784 + 46, y + 160, 9, DARK);
+            b.hit(format!("dev:vup:{idx}"), 784, y + 132, 92, 56, "Volume up");
+
+            if dev.is_active {
+                b.quiet_btn(&format!("dev:transfer:{idx}"), 956, y + 84, 228, 84, "Playing Here", 19);
+            } else {
+                b.pill_btn(&format!("dev:transfer:{idx}"), 956, y + 84, 228, 84, "Play Here", true, 19);
+            }
         }
-        y += 276;
+
+        y += 240;
+        b.hairline(MARGIN, y, 1216);
+        y += 24;
     }
 
-    draw_pager_bar(b, "dev:prev", "dev:next", page, total_pages, 1456);
+    draw_pager_bar(b, "dev:prev", "dev:next", page, total_pages, 1454);
 }
 
-// ---------------- Shared List Card & Pager Helpers ----------------
+// ---------------- Shared Hairline List Row & Pager ----------------
 
 #[allow(clippy::too_many_arguments)]
-fn draw_list_card(
+fn draw_list_row(
     b: &mut Builder,
     y: i16,
     title: &str,
@@ -1972,33 +2143,31 @@ fn draw_list_card(
     secondary: Option<(&str, &str)>,
     progress_pct: Option<u8>,
 ) {
-    let h: u16 = 158;
-    b.fill(48, y, 1168, h, PAPER);
-    b.stroke(48, y, 1168, h, 1, INK);
-
-    let text_w: u16 = if secondary.is_some() { 736 } else { 888 };
-    b.text(76, y + 16, text_w, 36, title, "serif", 25, INK, "left");
-    b.text_wrap(76, y + 56, text_w, 50, subtitle, "sans", 19, DARK, "left", 2);
-    let badge_w: u16 = if progress_pct.is_some() { 250 } else { 360 };
-    b.text(76, y + 114, badge_w, 26, badge, "mono", 16, MID, "left");
+    let h: u16 = 160;
+    let text_w: u16 = if secondary.is_some() { 756 } else { 912 };
+    b.text(MARGIN, y + 20, text_w, 36, title, "serif", 26, INK, "left");
+    b.text_wrap(MARGIN, y + 62, text_w, 48, subtitle, "sans", 18, DARK, "left", 2);
+    let badge_w: u16 = if progress_pct.is_some() { 240 } else { 360 };
+    b.text(MARGIN, y + 116, badge_w, 24, badge, "mono", 15, MUTED, "left");
 
     if let Some(pct) = progress_pct {
-        let bx = 340i16;
+        let bx = 304i16;
         let bw = 280u16;
-        b.fill(bx, y + 120, bw, 12, PARCHMENT);
-        b.stroke(bx, y + 120, bw, 12, 1, INK);
+        b.fill(bx, y + 124, bw, 6, SOFT);
         let fw = ((u32::from(pct.min(100)) * u32::from(bw)) / 100) as u16;
         if fw > 0 {
-            b.fill(bx, y + 120, fw, 12, INK);
+            b.fill(bx, y + 124, fw, 6, INK);
         }
     }
 
     if let Some((sec_id, sec_lbl)) = secondary {
-        b.button(sec_id, 848, y + 46, 162, 66, sec_lbl, false, 19);
-        b.button(primary_id, 1026, y + 46, 164, 66, primary_label, true, 19);
+        b.pill_btn(sec_id, 848, y + 50, 168, 60, sec_lbl, false, 18);
+        b.pill_btn(primary_id, 1032, y + 50, 184, 60, primary_label, true, 18);
     } else {
-        b.button(primary_id, 1000, y + 46, 190, 66, primary_label, true, 20);
+        b.pill_btn(primary_id, 1016, y + 50, 200, 60, primary_label, true, 19);
     }
+
+    b.hairline(MARGIN, y + h as i16, 1216);
 }
 
 fn draw_pager_bar(
@@ -2010,49 +2179,85 @@ fn draw_pager_bar(
     y: i16,
 ) {
     if page > 0 {
-        b.button(prev_id, 48, y, 220, 62, "← Prev", false, 19);
+        b.quiet_btn(prev_id, MARGIN, y, 208, 58, "← Previous", 18);
     }
     b.text(
         292,
-        centered_y(y, 62, 19),
+        centered_y(y, 58, 17),
         680,
-        30,
+        28,
         format!("Page {} of {}", page + 1, total_pages.max(1)),
         "mono",
-        19,
-        MID,
+        17,
+        MUTED,
         "center",
     );
     if page + 1 < total_pages {
-        b.button(next_id, 996, y, 220, 62, "Next →", false, 19);
+        b.quiet_btn(next_id, 1008, y, 208, 58, "Next →", 18);
     }
 }
 
-// ---------------- Screen 7: Native Setup / Auth / PKCE QR Handoff (`full_canvas: false`) ----------------
+// ---------------- Screen 7: Zero-Jargon Native Account Screen (`full_canvas: false`) ----------------
 
-fn render_setup_native(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView {
-    let mode_label = state.connection_mode_label(cfg);
+fn lyrics_saved_badge(count: usize) -> String {
+    if count == 1 {
+        "1 lyric saved".into()
+    } else {
+        format!("{count} lyrics saved")
+    }
+}
 
-    // If OAuth2 PKCE QR Handoff is open, show native scannable QR card + paste-code bar!
+fn render_setup_native(state: &AppState, cfg: &ApiConfig) -> ScreenView {
+    let signed_in = state.is_live(cfg);
+    let mode_label = friendly_mode_label(state.connection_mode_label(cfg));
+
+    // Primary 1-scan Phone Sign-In QR (`calico://spotify-signin` resolved by Calico OS!)
+    if state.phone_qr_open {
+        let banner = if !state.last_error.is_empty() {
+            state.last_error.clone()
+        } else {
+            "Point your phone camera at the code below to connect Spotify.".into()
+        };
+        return ScreenView {
+            title: "Sign in to Spotify".into(),
+            subtitle: Some("Phone Sign-In".into()),
+            search_bar: None,
+            status_banner: Some(banner),
+            qr_handoff: Some(QrHandoffView {
+                title: "Sign in to Spotify".into(),
+                caption: "Scan this code with your phone camera to connect your Spotify account.".into(),
+                url: "calico://spotify-signin".into(),
+                dismiss_action: "auth:dismiss_qr".into(),
+            }),
+            full_canvas: false,
+            canvas: None,
+            items: Vec::new(),
+            actions: Vec::new(),
+            page: 0,
+            total_pages: 1,
+        };
+    }
+
+    // Legacy fallback QR flow (only if user explicitly triggers `auth:start_pkce`)
     if state.qr_handoff_open {
         if let Some(pkce) = &state.pkce {
             let banner = if !state.last_error.is_empty() {
                 state.last_error.clone()
             } else {
-                "1) Scan QR on phone & approve  2) Tap bar above & paste redirect URL or code.".into()
+                "Scan with your phone, sign in, then paste the final page link above.".into()
             };
             return ScreenView {
-                title: "Spotify PKCE Sign-In".into(),
-                subtitle: Some("OAuth2 S256 QR Handoff".into()),
+                title: "Sign in to Spotify".into(),
+                subtitle: Some("Manual Sign-In".into()),
                 search_bar: Some(SearchBarView {
-                    placeholder: "Paste redirect URL (http://...?code=...) or code".into(),
+                    placeholder: "Paste the sign-in link here".into(),
                     query: String::new(),
                     submit_action: "oauth_code".into(),
                 }),
                 status_banner: Some(banner),
                 qr_handoff: Some(QrHandoffView {
-                    title: "Authorize Spotify on Your Phone".into(),
-                    caption: "Scan this code with your phone camera, sign in to Spotify, copy the callback URL (or ?code=...), then tap the input bar above to finish connecting.".into(),
+                    title: "Sign in to Spotify".into(),
+                    caption: "Scan this code with your phone camera, sign in to Spotify, then copy and paste the final web link above.".into(),
                     url: pkce.authorize_url.clone(),
                     dismiss_action: "auth:dismiss_qr".into(),
                 }),
@@ -2066,119 +2271,152 @@ fn render_setup_native(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> Screen
         }
     }
 
-    let profile_title = state
-        .profile
-        .as_ref()
-        .map(|p| format!("Account: {}", p.display_name))
-        .unwrap_or_else(|| "Account: Not Signed In".into());
-    let profile_sub = match &state.profile {
-        Some(p) if p.product.eq_ignore_ascii_case("premium") => {
-            format!("Plan: Premium ({}) · Full playback control unlocked", p.country)
-        }
-        Some(p) => format!(
-            "Plan: {} ({}) · Note: Spotify requires Premium for remote playback control",
-            p.product, p.country
-        ),
-        None => "Tap 'Config' in header to set Client ID, Access Token, or Refresh Token.".into(),
-    };
-
-    let has_access = !cfg.access_token_secret.trim().is_empty() || !state.token_cache.access_token.is_empty();
-    let has_refresh = !cfg.refresh_token_secret.trim().is_empty() || !state.token_cache.refresh_token.is_empty();
-    let token_status = if has_access && has_refresh {
-        format!("Access + Refresh configured · {}", format_expiry_countdown(state.token_cache.expires_at_ms, now_ms))
-    } else if has_access {
-        "Direct Access Token configured (auto-refresh inactive without refresh token)".into()
-    } else if has_refresh {
-        "Refresh Token configured · Tap Refresh / Test to obtain an access token".into()
+    let items = if signed_in {
+        let name = state
+            .profile
+            .as_ref()
+            .filter(|p| p.id != "demo_reader" && !p.display_name.trim().is_empty())
+            .map(|p| p.display_name.clone())
+            .unwrap_or_else(|| "Spotify User".into());
+        let plan_sub = match &state.profile {
+            Some(p) if p.product.eq_ignore_ascii_case("premium") => {
+                format!("Premium plan ({}) — ready to play and control speakers.", p.country)
+            }
+            Some(p) if p.id != "demo_reader" => {
+                format!("{} plan — Spotify requires Premium to control playback remotely.", p.product)
+            }
+            _ => "Account connected — tap Refresh to update what's playing.".into(),
+        };
+        vec![
+            ListItemView {
+                id: "account_connected".into(),
+                title: format!("Connected as {name}"),
+                subtitle: "Account active — playback controls ready.".into(),
+                badge: Some("CONNECTED".into()),
+                action_id: "auth:disconnect".into(),
+                primary_label: Some("Sign Out".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+            ListItemView {
+                id: "account_plan".into(),
+                title: "Playback & Speakers".into(),
+                subtitle: plan_sub,
+                badge: Some(lyrics_saved_badge(state.lyrics_cache.entries.len())),
+                action_id: "nav:now_playing".into(),
+                primary_label: Some("Open Player".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+            ListItemView {
+                id: "account_settings".into(),
+                title: "App Settings & Storage".into(),
+                subtitle: format!(
+                    "Region: {} · Clear saved lyrics and track notes on this Kindle.",
+                    cfg.market_code()
+                ),
+                badge: Some(mode_label.to_ascii_uppercase()),
+                action_id: "auth:clear_cache".into(),
+                primary_label: Some("Clear Cache".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+        ]
     } else {
-        "No tokens set · Use PKCE QR Sign-In or tap Config in the header".into()
+        vec![
+            ListItemView {
+                id: "setup_phone_signin".into(),
+                title: "Sign in with your phone".into(),
+                subtitle: "Scan a QR code with your phone camera to connect Spotify — no passwords or codes to type on Kindle.".into(),
+                badge: Some("RECOMMENDED".into()),
+                action_id: "auth:phone_qr".into(),
+                primary_label: Some("Sign In".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+            ListItemView {
+                id: "setup_demo".into(),
+                title: "Demo Preview".into(),
+                subtitle: "Try the player with sample tracks before signing in.".into(),
+                badge: Some("SAMPLE MUSIC".into()),
+                action_id: "nav:now_playing".into(),
+                primary_label: Some("Open Player".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+            ListItemView {
+                id: "setup_settings".into(),
+                title: "App Settings".into(),
+                subtitle: format!(
+                    "Region: {} · Tap Config above only if you need manual settings.",
+                    cfg.market_code()
+                ),
+                badge: Some(lyrics_saved_badge(state.lyrics_cache.entries.len())),
+                action_id: "auth:clear_cache".into(),
+                primary_label: Some("Clear Cache".into()),
+                secondary_action_id: None,
+                secondary_label: None,
+            },
+        ]
     };
-
-    let bridge_sub = if cfg.is_bridge() {
-        format!("Custom bridge: {} · Lyrics: {}", cfg.api_root(), cfg.lyrics_root())
-    } else {
-        format!("API: api.spotify.com · Lyrics: {}", cfg.lyrics_root())
-    };
-
-    let has_session_to_clear = !state.token_cache.is_empty() || state.qr_handoff_open || !state.demo_mode;
-    let all_items = vec![
-        ListItemView {
-            id: "setup_player".into(),
-            title: "Return to Now Playing Studio".into(),
-            subtitle: format!("Mode: {mode_label} · {} cached lyrics · {} cached audio profiles", state.lyrics_cache.entries.len(), state.features_cache.len()),
-            badge: Some(if state.last_http_status > 0 { format!("LAST HTTP {}", state.last_http_status) } else { "READY".into() }),
-            action_id: "nav:now_playing".into(),
-            primary_label: Some("Open Deck".into()),
-            secondary_action_id: None,
-            secondary_label: None,
-        },
-        ListItemView {
-            id: "setup_account".into(),
-            title: profile_title,
-            subtitle: profile_sub,
-            badge: Some(format!("MODE: {mode_label}")),
-            action_id: String::new(),
-            primary_label: None,
-            secondary_action_id: None,
-            secondary_label: None,
-        },
-        ListItemView {
-            id: "setup_auth".into(),
-            title: "OAuth2 Token & PKCE Status".into(),
-            subtitle: token_status,
-            badge: Some(if cfg.client_id.trim().is_empty() { "CLIENT ID: MISSING".into() } else { "CLIENT ID: SET".into() }),
-            action_id: if has_session_to_clear { "auth:disconnect".into() } else { String::new() },
-            primary_label: if has_session_to_clear { Some("Disconnect".into()) } else { None },
-            secondary_action_id: None,
-            secondary_label: None,
-        },
-        ListItemView {
-            id: "setup_bridge".into(),
-            title: "Endpoints & Offline Cache".into(),
-            subtitle: bridge_sub,
-            badge: Some(format!("MARKET: {}", cfg.market_code())),
-            action_id: "auth:clear_cache".into(),
-            primary_label: Some("Clear Cache".into()),
-            secondary_action_id: None,
-            secondary_label: None,
-        },
-    ];
 
     let banner = if !state.last_error.is_empty() {
         state.last_error.clone()
     } else if !state.status_message.is_empty() {
         state.status_message.clone()
+    } else if signed_in {
+        "Connected to Spotify.".into()
     } else {
-        "Tap Config in the header to edit Spotify credentials & bridge URLs.".into()
+        "Tap Sign in on Phone (QR) below to connect your Spotify account.".into()
     };
 
-    let actions = vec![
-        ActionBtnView {
-            id: "auth:start_pkce".into(),
-            label: "PKCE QR Sign-In".into(),
-            primary: true,
-        },
-        ActionBtnView {
-            id: "auth:test".into(),
-            label: "Refresh / Test".into(),
-            primary: false,
-        },
-        ActionBtnView {
-            id: "auth:toggle_demo".into(),
-            label: if state.demo_mode { "Switch to Live" } else { "Demo Mode" }.into(),
-            primary: false,
-        },
-    ];
+    let actions = if signed_in {
+        vec![
+            ActionBtnView {
+                id: "auth:test".into(),
+                label: "Refresh".into(),
+                primary: true,
+            },
+            ActionBtnView {
+                id: "auth:disconnect".into(),
+                label: "Sign Out".into(),
+                primary: false,
+            },
+            ActionBtnView {
+                id: "auth:toggle_demo".into(),
+                label: "Demo Preview".into(),
+                primary: false,
+            },
+        ]
+    } else {
+        vec![
+            ActionBtnView {
+                id: "auth:phone_qr".into(),
+                label: "Sign in on Phone (QR)".into(),
+                primary: true,
+            },
+            ActionBtnView {
+                id: "auth:test".into(),
+                label: "Refresh".into(),
+                primary: false,
+            },
+            ActionBtnView {
+                id: if state.has_live_auth(cfg) { "auth:toggle_demo" } else { "nav:now_playing" }.into(),
+                label: if state.has_live_auth(cfg) { "Switch to Live" } else { "Open Player" }.into(),
+                primary: false,
+            },
+        ]
+    };
 
     ScreenView {
-        title: "Spotify Setup".into(),
-        subtitle: Some(format!("{mode_label} · Tap Config for keys")),
+        title: "Spotify Account".into(),
+        subtitle: Some(mode_label.into()),
         search_bar: None,
         status_banner: Some(banner),
         qr_handoff: None,
         full_canvas: false,
         canvas: None,
-        items: all_items,
+        items,
         actions,
         page: 0,
         total_pages: 1,

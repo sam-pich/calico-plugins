@@ -147,6 +147,61 @@ impl AnkiRuntime {
         }
     }
 
+    /// Apply updated host config/secrets (e.g. after `/anki-signin` portal saves them),
+    /// clear stale sync errors, and automatically run a handshake sync when `ankiconnect_url`
+    /// is newly added or changed. Returns `true` so updated state persists to KV.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_config_changed<FFetch>(
+        &mut self,
+        scheduler_cfg: &str,
+        retention_cfg: &str,
+        ankiconnect_url: &str,
+        ankiconnect_key: &str,
+        deck_filter: &str,
+        now_epoch_ms: i64,
+        fetch: FFetch,
+    ) -> bool
+    where
+        FFetch: FnMut(&HttpRequest) -> HttpResponse,
+    {
+        self.apply_host_config(scheduler_cfg, retention_cfg);
+        self.meta.sync.last_error = None;
+
+        let new_url = ankiconnect_url.trim();
+        let url_changed = new_url != self.meta.sync.last_configured_url.trim();
+        self.meta.sync.last_configured_url = new_url.to_string();
+
+        if !new_url.is_empty() && url_changed {
+            self.sync_with_ankiconnect(
+                new_url,
+                ankiconnect_key,
+                deck_filter,
+                now_epoch_ms / 1000,
+                fetch,
+            );
+            if self.meta.sync.last_error.is_none() {
+                let msg = format!(
+                    "Desktop Sync connected — synced! ({} pulled / {} pushed)",
+                    self.meta.sync.last_pulled_cards, self.meta.sync.last_pushed_ops
+                );
+                self.meta.sync.last_status = msg.clone();
+                self.banner = Some(msg);
+            }
+        } else if new_url.is_empty() && url_changed {
+            let msg = "Desktop Sync turned off — using offline Kindle decks.".to_string();
+            self.meta.sync.last_status = msg.clone();
+            self.banner = Some(msg);
+        } else {
+            let msg = format!(
+                "Defaults updated: {} · {:.0}% target retention.",
+                self.meta.default_scheduler.label(),
+                self.meta.default_retention * 100.0
+            );
+            self.banner = Some(msg);
+        }
+        true
+    }
+
     pub fn ensure_daily_rollover(&mut self, now_epoch: i64) {
         let today = now_epoch / SECONDS_PER_DAY;
         if today > self.meta.daily.day {
@@ -2324,7 +2379,7 @@ impl AnkiRuntime {
             "import:run" => {
                 return self.import_tsv_or_json(now, fetch);
             }
-            "setup:show_qr" => {
+            "setup:phone_qr" | "setup:show_qr" => {
                 self.meta.sync.qr_visible = true;
                 return true;
             }
