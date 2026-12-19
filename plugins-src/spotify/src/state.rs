@@ -15,24 +15,31 @@ pub const MAX_RECENT_SEARCHES: usize = 8;
 pub const MAX_AUDIO_FEAT_CACHE: usize = 64;
 pub const MAX_STATE_JSON_BYTES: usize = 180 * 1024;
 
+pub const LIST_PER_PAGE: usize = 4;
+pub const DEVICES_PER_PAGE: usize = 3;
+pub const MODAL_PER_PAGE: usize = 5;
+
+pub const LIVE_POLL_INTERVAL_MS: u32 = 4_000;
+pub const LIVE_POLL_ACTION: &str = "__live_poll__";
+
 pub const DEFAULT_REDIRECT_URI: &str = "https://sampich.com/calico-spotify/callback/";
 
 // Shared CanvasTap geometry constants (used by both state.rs and canvas.rs).
-pub const PROGRESS_BAR_X: u16 = 88;
-pub const PROGRESS_BAR_Y: u16 = 874;
-pub const PROGRESS_BAR_W: u16 = 1088;
-pub const PROGRESS_TAP_X0: u16 = 72;
-pub const PROGRESS_TAP_X1: u16 = 1192;
-pub const PROGRESS_TAP_Y0: u16 = 844;
-pub const PROGRESS_TAP_Y1: u16 = 928;
+pub const PROGRESS_BAR_X: u16 = 64;
+pub const PROGRESS_BAR_Y: u16 = 848;
+pub const PROGRESS_BAR_W: u16 = 1136;
+pub const PROGRESS_TAP_X0: u16 = 48;
+pub const PROGRESS_TAP_X1: u16 = 1216;
+pub const PROGRESS_TAP_Y0: u16 = 812;
+pub const PROGRESS_TAP_Y1: u16 = 916;
 
-pub const VOLUME_BAR_X: u16 = 276;
-pub const VOLUME_BAR_Y: u16 = 1154;
-pub const VOLUME_BAR_W: u16 = 676;
-pub const VOLUME_TAP_X0: u16 = 256;
-pub const VOLUME_TAP_X1: u16 = 972;
-pub const VOLUME_TAP_Y0: u16 = 1124;
-pub const VOLUME_TAP_Y1: u16 = 1192;
+pub const VOLUME_BAR_X: u16 = 268;
+pub const VOLUME_BAR_Y: u16 = 1188;
+pub const VOLUME_BAR_W: u16 = 652;
+pub const VOLUME_TAP_X0: u16 = 248;
+pub const VOLUME_TAP_X1: u16 = 940;
+pub const VOLUME_TAP_Y0: u16 = 1148;
+pub const VOLUME_TAP_Y1: u16 = 1232;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -246,25 +253,25 @@ pub enum LyricSize {
 impl LyricSize {
     pub fn font_px(self) -> u8 {
         match self {
-            Self::Small => 24,
-            Self::Medium => 30,
-            Self::Large => 36,
+            Self::Small => 32,
+            Self::Medium => 40,
+            Self::Large => 48,
         }
     }
 
     pub fn row_h(self) -> u16 {
         match self {
-            Self::Small => 68,
-            Self::Medium => 84,
-            Self::Large => 104,
+            Self::Small => 112,
+            Self::Medium => 148,
+            Self::Large => 178,
         }
     }
 
     pub fn lines_per_page(self) -> usize {
         match self {
-            Self::Small => 14,
-            Self::Medium => 11,
-            Self::Large => 9,
+            Self::Small => 8,
+            Self::Medium => 6,
+            Self::Large => 5,
         }
     }
 }
@@ -659,6 +666,8 @@ pub struct AppState {
     pub token_cache: TokenCache,
     #[serde(skip)]
     pub lyrics_cache: LyricsCache,
+    #[serde(skip)]
+    pub last_manual_seek_ms: i64,
 }
 
 impl Default for AppState {
@@ -733,6 +742,7 @@ impl AppState {
             show_moods: true,
             token_cache: TokenCache::default(),
             lyrics_cache: LyricsCache::default(),
+            last_manual_seek_ms: 0,
         }
     }
 
@@ -809,6 +819,7 @@ impl AppState {
             show_moods: true,
             token_cache: TokenCache::default(),
             lyrics_cache,
+            last_manual_seek_ms: 0,
         };
         if let Some(f) = track.features {
             st.features_cache.insert(track.id, f);
@@ -1020,6 +1031,43 @@ impl AppState {
             raw.min(dur)
         } else {
             raw
+        }
+    }
+
+    pub fn live_poll_interval_ms(&self, cfg: &ApiConfig) -> Option<u32> {
+        if self.is_live(cfg)
+            && !self.add_to_playlist_open
+            && !self.phone_qr_open
+            && !self.qr_handoff_open
+            && matches!(
+                self.screen,
+                Screen::NowPlaying | Screen::Lyrics | Screen::Queue | Screen::Devices
+            )
+        {
+            Some(LIVE_POLL_INTERVAL_MS)
+        } else {
+            None
+        }
+    }
+
+    pub fn display_progress_ms(&self, now_ms: i64) -> u64 {
+        let dur = self
+            .current_track
+            .as_ref()
+            .map(|t| t.duration_ms)
+            .unwrap_or(0);
+        let raw = self.estimated_progress_ms(now_ms);
+        let not_recently_seeked =
+            self.last_manual_seek_ms == 0 || now_ms.saturating_sub(self.last_manual_seek_ms) > 5_000;
+        let displayed = if self.is_playing && self.screen == Screen::NowPlaying && not_recently_seeked {
+            (raw / 15_000) * 15_000
+        } else {
+            raw
+        };
+        if dur > 0 {
+            displayed.min(dur)
+        } else {
+            displayed
         }
     }
 
@@ -1284,6 +1332,10 @@ impl AppState {
     }
 
     pub fn handle_action(&mut self, action_id: &str, cfg: &ApiConfig, now_ms: i64) {
+        if action_id == LIVE_POLL_ACTION {
+            self.handle_live_poll(cfg, now_ms);
+            return;
+        }
         self.clear_error();
         let _ = self.check_sleep_timer(cfg, now_ms);
 
@@ -2029,7 +2081,7 @@ impl AppState {
             SearchFilter::Playlist => self.search_results.playlists.len(),
             SearchFilter::Show => self.search_results.shows.len(),
         };
-        count.div_ceil(6).max(1)
+        count.div_ceil(LIST_PER_PAGE).max(1)
     }
 
     pub fn queue_total_pages(&self) -> usize {
@@ -2037,15 +2089,15 @@ impl AppState {
             QueueTab::UpNext => self.queue_items.len(),
             QueueTab::Recent => self.recent_items.len(),
         };
-        count.div_ceil(6).max(1)
+        count.div_ceil(LIST_PER_PAGE).max(1)
     }
 
     pub fn devices_total_pages(&self) -> usize {
-        self.devices.len().div_ceil(4).max(1)
+        self.devices.len().div_ceil(DEVICES_PER_PAGE).max(1)
     }
 
     pub fn add_to_playlist_total_pages(&self) -> usize {
-        self.playlists.len().div_ceil(7).max(1)
+        self.playlists.len().div_ceil(MODAL_PER_PAGE).max(1)
     }
 
     pub fn active_page_and_total(&self) -> (usize, usize) {
@@ -2499,6 +2551,7 @@ impl AppState {
             }
         }
         self.set_progress(clamped, now_ms);
+        self.last_manual_seek_ms = now_ms;
         self.auto_page_lyrics(now_ms);
         self.set_status(format!("Seeked to {}.", format_ms(clamped)), cfg);
     }
@@ -2553,12 +2606,14 @@ impl AppState {
                 self.repeat = snap.repeat_state;
                 if let Some(dev) = snap.device {
                     self.volume_percent = dev.volume_percent;
-                    if let Some(existing) = self.devices.iter_mut().find(|d| d.id == dev.id) {
-                        *existing = dev;
-                    } else {
+                    if dev.is_active {
                         for d in &mut self.devices {
                             d.is_active = false;
                         }
+                    }
+                    if let Some(existing) = self.devices.iter_mut().find(|d| d.id == dev.id) {
+                        *existing = dev;
+                    } else {
                         self.devices.insert(0, dev);
                     }
                 }
@@ -2596,6 +2651,181 @@ impl AppState {
         }
         if let Some(err) = pending_err {
             self.set_error(err, cfg);
+        }
+    }
+
+    fn handle_live_poll(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        if !self.is_live(cfg) {
+            return;
+        }
+        let prev_track_id = self
+            .current_track
+            .as_ref()
+            .map(|t| t.id.clone())
+            .unwrap_or_default();
+        let prev_playing = self.is_playing;
+        let prev_shuffle = self.shuffle;
+        let prev_repeat = self.repeat;
+        let prev_vol = self.volume_percent;
+        let prev_dev_id = self
+            .active_device()
+            .map(|d| d.id.clone())
+            .unwrap_or_default();
+        let prev_dev_sig: Vec<(String, bool, u8)> = self
+            .devices
+            .iter()
+            .map(|d| (d.id.clone(), d.is_active, d.volume_percent))
+            .collect();
+        let prev_est_ms = self.estimated_progress_ms(now_ms);
+        let prev_lyrics_page = self.lyrics_page;
+        let prev_active_line = self
+            .current_lyrics
+            .as_ref()
+            .and_then(|l| active_line_index(&l.lines, prev_est_ms));
+        let prev_liked = self.current_liked;
+        let prev_queue_top = self
+            .queue_items
+            .first()
+            .map(|q| q.track.id.clone())
+            .unwrap_or_default();
+        let prev_queue_len = self.queue_items.len();
+
+        let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
+        let player_res = c.get_player();
+        self.last_http_status = c.last_status;
+        let mut cache_dirty = c.cache_dirty;
+        let mut changed = false;
+        let mut fetched_lyrics: Option<TrackLyrics> = None;
+
+        match player_res {
+            Ok(Some(snap)) => {
+                self.is_playing = snap.is_playing;
+                self.progress_ms = snap.progress_ms;
+                self.progress_anchor_ms = now_ms;
+                self.shuffle = snap.shuffle_state;
+                self.repeat = snap.repeat_state;
+
+                if let Some(dev) = snap.device {
+                    self.volume_percent = dev.volume_percent;
+                    if dev.is_active {
+                        for d in &mut self.devices {
+                            d.is_active = false;
+                        }
+                    }
+                    if let Some(existing) = self.devices.iter_mut().find(|d| d.id == dev.id) {
+                        *existing = dev;
+                    } else {
+                        self.devices.insert(0, dev);
+                    }
+                }
+
+                let mut track_changed = false;
+                if let Some(tr) = snap.track {
+                    track_changed = tr.id != prev_track_id;
+                    if track_changed {
+                        self.status_message.clear();
+                        self.last_error.clear();
+                        if tr.is_episode {
+                            self.current_liked = false;
+                        } else if !tr.id.is_empty() {
+                            if let Ok(liked) = c.check_saved_track(&tr.id) {
+                                self.current_liked = liked;
+                            }
+                        }
+                        if let Some(cached) = self.lyrics_cache.get(&tr.id).cloned() {
+                            self.current_lyrics = Some(cached);
+                            self.lyrics_page = 0;
+                        } else {
+                            self.current_lyrics = None;
+                            self.lyrics_page = 0;
+                            if self.screen == Screen::Lyrics && !tr.is_episode {
+                                if let Ok(Some(lyr)) = c.fetch_lyrics(&tr) {
+                                    fetched_lyrics = Some(lyr);
+                                }
+                            }
+                        }
+                        if let Ok((_cur, items)) = c.get_queue() {
+                            self.queue_items = items;
+                        }
+                    }
+                    self.current_track = Some(tr);
+                }
+
+                if self.screen == Screen::Devices {
+                    if let Ok(list) = c.get_devices() {
+                        if let Some(active) = list.iter().find(|d| d.is_active) {
+                            self.volume_percent = active.volume_percent;
+                        }
+                        self.devices = list;
+                    }
+                }
+
+                cache_dirty |= c.cache_dirty;
+                self.last_http_status = c.last_status;
+                drop(c);
+
+                if let Some(lyr) = fetched_lyrics {
+                    self.lyrics_cache.insert(lyr.clone());
+                    self.current_lyrics = Some(lyr);
+                    self.save_lyrics_cache();
+                }
+
+                if track_changed || self.screen == Screen::Lyrics {
+                    self.auto_page_lyrics(now_ms);
+                }
+
+                let new_active_dev_id = self
+                    .active_device()
+                    .map(|d| d.id.clone())
+                    .unwrap_or_default();
+                let new_dev_sig: Vec<(String, bool, u8)> = self
+                    .devices
+                    .iter()
+                    .map(|d| (d.id.clone(), d.is_active, d.volume_percent))
+                    .collect();
+                let new_active_line = self
+                    .current_lyrics
+                    .as_ref()
+                    .and_then(|l| active_line_index(&l.lines, self.estimated_progress_ms(now_ms)));
+                let new_queue_top = self
+                    .queue_items
+                    .first()
+                    .map(|q| q.track.id.clone())
+                    .unwrap_or_default();
+                let seek_changed = snap.progress_ms.abs_diff(prev_est_ms) > 12_000;
+
+                changed = track_changed
+                    || self.is_playing != prev_playing
+                    || self.shuffle != prev_shuffle
+                    || self.repeat != prev_repeat
+                    || self.volume_percent != prev_vol
+                    || new_active_dev_id != prev_dev_id
+                    || new_dev_sig != prev_dev_sig
+                    || self.current_liked != prev_liked
+                    || seek_changed
+                    || self.lyrics_page != prev_lyrics_page
+                    || (self.screen == Screen::Lyrics && new_active_line != prev_active_line)
+                    || new_queue_top != prev_queue_top
+                    || self.queue_items.len() != prev_queue_len;
+            }
+            Ok(None) => {
+                drop(c);
+                if self.is_playing {
+                    self.is_playing = false;
+                    changed = true;
+                }
+            }
+            Err(_) => {
+                drop(c);
+            }
+        }
+
+        if cache_dirty {
+            self.save_token_cache();
+        }
+        let slept = self.check_sleep_timer(cfg, now_ms);
+        if changed || slept {
+            self.save_state();
         }
     }
 
@@ -2755,15 +2985,15 @@ impl AppState {
                 }
             },
         };
-        count.div_ceil(6).max(1)
+        count.div_ceil(LIST_PER_PAGE).max(1)
     }
 
     fn ensure_library_window(&mut self, cfg: &ApiConfig, now_ms: i64) {
         if !self.is_live(cfg) || self.drill_kind != DrillKind::None {
             return;
         }
-        let need_start = self.library_page * 6;
-        let need_end = need_start + 6;
+        let need_start = self.library_page * LIST_PER_PAGE;
+        let need_end = need_start + LIST_PER_PAGE;
         match self.library_tab {
             LibraryTab::Playlists => {
                 let total = self.playlists_total.max(self.playlists.len());

@@ -936,7 +936,7 @@ impl<'a> SpotifyClient<'a> {
         );
         let mut headers = BTreeMap::new();
         headers.insert("Accept".into(), "application/json".into());
-        headers.insert("User-Agent".into(), "CalicoOS-Spotify/0.3.0".into());
+        headers.insert("User-Agent".into(), "CalicoOS-Spotify/0.4.0".into());
         let req = HttpReq {
             method: "GET".into(),
             url,

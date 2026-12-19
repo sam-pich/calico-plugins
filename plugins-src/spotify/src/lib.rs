@@ -1,4 +1,4 @@
-//! Calico OS Spotify WASM Plugin (`calico.spotify` v0.3.0).
+//! Calico OS Spotify WASM Plugin (`calico.spotify` v0.4.0).
 //!
 //! Exports `calico_alloc`, `calico_handle_event`, and `calico_reset_scratch`
 //! using the zero-leak scratch arena pattern from `oregon-trail`.

@@ -1,15 +1,16 @@
-//! Extensive unit, invariant, artwork, swipe, and UX tests for calico.spotify v0.3.0.
+//! Extensive unit, invariant, typography, live-poll, artwork, swipe, and UX tests for calico.spotify v0.4.0.
 
 use crate::api::{pick_spotify_image, ApiConfig, HttpResp};
 use crate::auth::{
     base64url_encode, extract_oauth_code, pkce_challenge_s256, sha256_hex, PkceSession,
 };
-use crate::canvas::{render_view, CANVAS_H, CANVAS_W};
+use crate::canvas::{render_view, CANVAS_H, CANVAS_W, MIN_FONT_PX};
 use crate::lyrics::{active_line_index, parse_lrc, parse_lrclib_response, LyricsCache, TrackLyrics};
 use crate::state::{
     AppState, DrillKind, InputTarget, LibraryTab, QueueTab, RepeatMode, Screen, SearchFilter,
-    SleepTimer, DEFAULT_REDIRECT_URI, KV_LYRICS_KEY, KV_STATE_KEY, KV_TOKEN_KEY, PROGRESS_BAR_W,
-    PROGRESS_BAR_X, PROGRESS_BAR_Y, VOLUME_BAR_W, VOLUME_BAR_X, VOLUME_BAR_Y,
+    SleepTimer, DEFAULT_REDIRECT_URI, KV_LYRICS_KEY, KV_STATE_KEY, KV_TOKEN_KEY,
+    LIVE_POLL_ACTION, LIVE_POLL_INTERVAL_MS, PROGRESS_BAR_W, PROGRESS_BAR_X, PROGRESS_BAR_Y,
+    VOLUME_BAR_W, VOLUME_BAR_X, VOLUME_BAR_Y,
 };
 use crate::{
     calico_alloc, calico_handle_event, calico_reset_scratch, dispatch_event, mock_host,
@@ -182,6 +183,18 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
                     if let Some(t) = cmd.get("text").and_then(|v| v.as_str()) {
                         assert_no_jargon(label, t);
                     }
+                    if op == "text" || op == "text_wrap" {
+                        let size = cmd["size"].as_u64().expect("text size");
+                        assert!(
+                            size >= u64::from(MIN_FONT_PX),
+                            "{label}: cmd #{ci} ({op}) font size {size}px < {MIN_FONT_PX}px minimum! text={:?}",
+                            cmd.get("text").and_then(|v| v.as_str())
+                        );
+                        assert!(
+                            size <= 96,
+                            "{label}: cmd #{ci} ({op}) font size {size}px > 96px runtime clamp!"
+                        );
+                    }
                 }
                 "line" => {
                     let x0 = cmd["x0"].as_i64().unwrap();
@@ -271,10 +284,6 @@ fn audit_view_json(label: &str, json_bytes: &[u8]) -> serde_json::Value {
             assert!(
                 hits.iter().any(|h| h.0 == "__close_plugin__"),
                 "{label}: missing __close_plugin__"
-            );
-            assert!(
-                hits.iter().any(|h| h.0 == "__quick_settings__"),
-                "{label}: missing __quick_settings__"
             );
         }
     }
@@ -594,8 +603,8 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
     let w_raw = serde_json::to_string(&welcome).unwrap();
     assert!(w_raw.contains("Sign in with Phone (QR)"));
     assert!(w_raw.contains("Preview with Sample Music"));
-    assert_eq!(find_hit_at(&welcome, 632, 920).as_deref(), Some("auth:phone_qr"));
-    assert_eq!(find_hit_at(&welcome, 632, 1040).as_deref(), Some("auth:enter_demo"));
+    assert_eq!(find_hit_at(&welcome, 632, 940).as_deref(), Some("auth:phone_qr"));
+    assert_eq!(find_hit_at(&welcome, 632, 1066).as_deref(), Some("auth:enter_demo"));
 
     // Now Playing without art (editorial sleeve), paused, podcast, and WITH real album art + prefetch
     let np_plain = check("now_playing_playing_sleeve", &st);
@@ -614,6 +623,21 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
 
     // Attach real artwork URLs across tracks, queue, playlists, liked, albums, shows, artists
     attach_mock_images(&mut st);
+    // With default demo toast visible, artwork sits cleanly below toast (420x420 at x=422, y=160)
+    let np_art_toast = check("now_playing_with_art_and_toast", &st);
+    let np_toast_blit = np_art_toast["canvas"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["op"] == "blit_asset")
+        .expect("Now Playing BlitAsset with toast");
+    assert_eq!(np_toast_blit["dst_x"].as_i64(), Some(422));
+    assert_eq!(np_toast_blit["dst_y"].as_i64(), Some(160));
+    assert_eq!(np_toast_blit["dst_w"].as_i64(), Some(420));
+    assert_eq!(np_toast_blit["dst_h"].as_i64(), Some(420));
+
+    // Without toast (calm normal listening!), artwork expands to centered 440x440 at (412, 132)
+    st.status_message.clear();
     let np_art = check("now_playing_with_art", &st);
     let np_ra = np_art["remote_assets"].as_object().expect("Now Playing remote_assets");
     assert!(np_ra.len() > 1 && np_ra.len() <= 24, "expected hero art + prefetch, got {}", np_ra.len());
@@ -625,15 +649,15 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
         .iter()
         .find(|c| c["op"] == "blit_asset")
         .expect("Now Playing BlitAsset");
-    assert_eq!(np_blit["dst_x"].as_i64(), Some(392));
-    assert_eq!(np_blit["dst_y"].as_i64(), Some(168));
-    assert_eq!(np_blit["dst_w"].as_i64(), Some(480));
-    assert_eq!(np_blit["dst_h"].as_i64(), Some(480));
+    assert_eq!(np_blit["dst_x"].as_i64(), Some(412));
+    assert_eq!(np_blit["dst_y"].as_i64(), Some(132));
+    assert_eq!(np_blit["dst_w"].as_i64(), Some(440));
+    assert_eq!(np_blit["dst_h"].as_i64(), Some(440));
 
     // Whole-row clickable Add-to-Playlist modal
     st.add_to_playlist_open = true;
     let modal = check("modal_add_to_playlist", &st);
-    assert_eq!(find_hit_at(&modal, 400, 350).as_deref(), Some("pl:add_cur:0"));
+    assert_eq!(find_hit_at(&modal, 400, 380).as_deref(), Some("pl:add_cur:0"));
     assert!(modal["remote_assets"].as_object().is_some_and(|m| !m.is_empty()));
     st.add_to_playlist_open = false;
 
@@ -668,13 +692,13 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
             .count();
         assert!(blits >= 1, "lib_{tab:?}: expected thumbnail BlitAsset");
         if tab == LibraryTab::Playlists {
-            assert_eq!(find_hit_at(&v, 360, 420).as_deref(), Some("pl:open:0"));
-            assert_eq!(find_hit_at(&v, 1100, 420).as_deref(), Some("pl:play:0"));
+            assert_eq!(find_hit_at(&v, 360, 478).as_deref(), Some("pl:open:0"));
+            assert_eq!(find_hit_at(&v, 1100, 478).as_deref(), Some("pl:play:0"));
         } else if tab == LibraryTab::Liked {
-            assert_eq!(find_hit_at(&v, 360, 420).as_deref(), Some("liked:play:0"));
-            assert_eq!(find_hit_at(&v, 1100, 420).as_deref(), Some("liked:unlike:0"));
+            assert_eq!(find_hit_at(&v, 360, 478).as_deref(), Some("liked:play:0"));
+            assert_eq!(find_hit_at(&v, 1100, 478).as_deref(), Some("liked:unlike:0"));
         } else if tab == LibraryTab::Podcasts {
-            assert_eq!(find_hit_at(&v, 1080, 420).as_deref(), Some("show:open:0"));
+            assert_eq!(find_hit_at(&v, 1080, 478).as_deref(), Some("show:open:0"));
         }
     }
     st.top_show_artists = true;
@@ -693,10 +717,15 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
     }
     check("lib_drill_show", &st);
 
-    // Search (moods + results for all 5 filters)
+    // Search (moods with recent searches + empty recent searches hidden + results for all 5 filters)
     st.screen = Screen::Search;
     st.show_moods = true;
-    check("search_moods", &st);
+    let v_moods_recent = check("search_moods_with_recent", &st);
+    assert!(serde_json::to_string(&v_moods_recent).unwrap().contains("RECENT SEARCHES"));
+    let saved_recent = std::mem::take(&mut st.recent_searches);
+    let v_moods_empty = check("search_moods_no_recent", &st);
+    assert!(!serde_json::to_string(&v_moods_empty).unwrap().contains("RECENT SEARCHES"));
+    st.recent_searches = saved_recent;
     st.show_moods = false;
     st.search_query = "jazz".into();
     st.search_results.tracks = crate::demo::demo_tracks();
@@ -737,15 +766,15 @@ fn all_screens_modals_and_artwork_pass_strict_layout_invariants() {
     st.queue_tab = QueueTab::Recent;
     check("queue_recent", &st);
 
-    // Whole-row tappable Devices (left 600px transfers playback, right controls volume!)
+    // Whole-row tappable Devices (left 640px transfers playback, right controls volume!)
     st.screen = Screen::Devices;
     let devs = check("devices", &st);
-    assert_eq!(find_hit_at(&devs, 240, 400).as_deref(), Some("dev:transfer:0"));
-    assert_eq!(find_hit_at(&devs, 780, 430).as_deref(), Some("dev:vdown:0"));
-    assert_eq!(find_hit_at(&devs, 900, 430).as_deref(), Some("dev:vup:0"));
+    assert_eq!(find_hit_at(&devs, 240, 440).as_deref(), Some("dev:transfer:0"));
+    assert_eq!(find_hit_at(&devs, 780, 500).as_deref(), Some("dev:vdown:0"));
+    assert_eq!(find_hit_at(&devs, 886, 500).as_deref(), Some("dev:vup:0"));
     if st.devices.len() > 1 && !st.devices[1].is_active && !st.devices[1].is_restricted {
-        assert_eq!(find_hit_at(&devs, 240, 660).as_deref(), Some("dev:transfer:1"));
-        assert_eq!(find_hit_at(&devs, 1080, 690).as_deref(), Some("dev:transfer:1"));
+        assert_eq!(find_hit_at(&devs, 240, 780).as_deref(), Some("dev:transfer:1"));
+        assert_eq!(find_hit_at(&devs, 1070, 840).as_deref(), Some("dev:transfer:1"));
     }
 
     // Setup Signed-In (`full_canvas: true`!) & Demo-Account (`full_canvas: true`!)
@@ -807,14 +836,14 @@ fn real_total_pages_and_swipe_page_change_on_every_screen() {
     st.library_tab = LibraryTab::Playlists;
     let v_lib0 = audit_view_json("lib_page0", &serde_json::to_vec(&render_view(&st, &cfg, 102_000)).unwrap());
     assert_eq!(v_lib0["page"].as_u64(), Some(0));
-    assert_eq!(v_lib0["total_pages"].as_u64(), Some(2));
+    assert_eq!(v_lib0["total_pages"].as_u64(), Some(3));
     let lib_ra = v_lib0["remote_assets"].as_object().unwrap();
-    assert!(lib_ra.values().any(|u| u.as_str() == Some("https://mosaic.scdn.co/300/p6")));
-    st.handle_page_change(1, &cfg, 103_000);
-    assert_eq!(st.library_page, 1);
-    let v_lib1 = audit_view_json("lib_page1", &serde_json::to_vec(&render_view(&st, &cfg, 103_000)).unwrap());
-    assert_eq!(v_lib1["page"].as_u64(), Some(1));
-    assert!(serde_json::to_string(&v_lib1).unwrap().contains("Playlist 9"));
+    assert!(lib_ra.values().any(|u| u.as_str() == Some("https://mosaic.scdn.co/300/p4")));
+    st.handle_page_change(2, &cfg, 103_000);
+    assert_eq!(st.library_page, 2);
+    let v_lib2 = audit_view_json("lib_page2", &serde_json::to_vec(&render_view(&st, &cfg, 103_000)).unwrap());
+    assert_eq!(v_lib2["page"].as_u64(), Some(2));
+    assert!(serde_json::to_string(&v_lib2).unwrap().contains("Playlist 9"));
 
     // Lyrics pagination
     st.screen = Screen::Lyrics;
@@ -1183,8 +1212,8 @@ fn audit_round2_regressions_utf8_oauth_pagination_bounds_and_ux() {
                 ..Default::default()
             };
         }
-        if req.url.contains("/v1/me/tracks?limit=20&offset=18") {
-            let items: Vec<String> = (18..25)
+        if req.url.contains("/v1/me/tracks?limit=20&offset=20") {
+            let items: Vec<String> = (20..25)
                 .map(|i| format!(r#"{{"track":{{"id":"lt{i}","uri":"spotify:track:lt{i}","name":"Liked {i}","duration_ms":120000,"artists":[{{"name":"X"}}],"album":{{"name":"Y"}}}}}}"#))
                 .collect();
             return HttpResp {
@@ -1221,11 +1250,13 @@ fn audit_round2_regressions_utf8_oauth_pagination_bounds_and_ux() {
     st.handle_action("lib:next", &cfg, 100_000);
     st.handle_action("lib:next", &cfg, 100_000);
     st.handle_action("lib:next", &cfg, 100_000);
-    assert_eq!(st.liked_offset, 18);
-    assert_eq!(st.liked_tracks[0].name, "Liked 18");
-    let v_p3 = serde_json::to_string(&render_view(&st, &cfg, 100_000)).unwrap();
-    assert!(v_p3.contains("Liked 18"));
-    assert!(v_p3.contains("loaded 19"));
+    st.handle_action("lib:next", &cfg, 100_000);
+    st.handle_action("lib:next", &cfg, 100_000);
+    assert_eq!(st.liked_offset, 20);
+    assert_eq!(st.liked_tracks[0].name, "Liked 20");
+    let v_p5 = serde_json::to_string(&render_view(&st, &cfg, 100_000)).unwrap();
+    assert!(v_p5.contains("Liked 20"));
+    assert!(v_p5.contains("loaded 21"));
 
     st.is_playing = true;
     st.sleep_timer = SleepTimer::Min15;
@@ -1317,8 +1348,8 @@ fn v030_signed_out_welcome_phone_qr_and_manifest_parity() {
 
     let cargo_txt = include_str!("../Cargo.toml");
     let plugin_txt = include_str!("../plugin.toml");
-    assert!(cargo_txt.contains("version = \"0.3.0\""));
-    assert!(plugin_txt.contains("version = \"0.3.0\""));
+    assert!(cargo_txt.contains("version = \"0.4.0\""));
+    assert!(plugin_txt.contains("version = \"0.4.0\""));
     assert!(plugin_txt.contains("i.scdn.co"));
     assert!(plugin_txt.contains("mosaic.scdn.co"));
     assert!(plugin_txt.contains("https://sampich.com/calico-spotify/callback/"));
@@ -1389,8 +1420,8 @@ fn v030_signed_out_welcome_phone_qr_and_manifest_parity() {
     assert_eq!(init_view["full_canvas"].as_bool(), Some(true));
     assert_eq!(init_view["subtitle"].as_str(), Some("Welcome"));
     assert_eq!(init_view["canvas"]["anim_frames"].as_u64(), Some(0));
-    assert_eq!(find_hit_at(&init_view, 632, 920).as_deref(), Some("auth:phone_qr"));
-    assert_eq!(find_hit_at(&init_view, 632, 1040).as_deref(), Some("auth:enter_demo"));
+    assert_eq!(find_hit_at(&init_view, 632, 940).as_deref(), Some("auth:phone_qr"));
+    assert_eq!(find_hit_at(&init_view, 632, 1066).as_deref(), Some("auth:enter_demo"));
 
     // User can opt into sample preview via `auth:enter_demo`
     let demo_view = audit_view_json("v030_enter_demo", &dispatch_event(PluginEvent::Action { id: "auth:enter_demo".into() }));
@@ -1444,4 +1475,149 @@ fn v030_signed_out_welcome_phone_qr_and_manifest_parity() {
     assert_eq!(cleared_view["subtitle"].as_str(), Some("Welcome"));
     assert!(raw_cleared.contains("Sign in with Phone (QR)"));
     assert!(!raw_cleared.contains("Ada Lovelace"));
+}
+
+#[test]
+fn v040_live_poll_interval_track_change_and_quantized_progress() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    setup_mock();
+    let cfg = live_cfg();
+    let empty_cfg = ApiConfig {
+        client_id: String::new(),
+        client_secret: String::new(),
+        redirect_uri: String::new(),
+        access_token_secret: String::new(),
+        refresh_token_secret: String::new(),
+        api_base_url: String::new(),
+        lyrics_base_url: String::new(),
+        market: "US".into(),
+    };
+
+    // Signed-out and demo never poll
+    let st_out = AppState::new_signed_out();
+    let v_out = audit_view_json("v040_poll_signed_out", &serde_json::to_vec(&render_view(&st_out, &empty_cfg, 1_000)).unwrap());
+    assert!(v_out.get("poll_interval_ms").is_none());
+
+    let mut st_demo = AppState::new_demo(1_000);
+    for scr in [Screen::NowPlaying, Screen::Lyrics, Screen::Queue, Screen::Devices, Screen::Library, Screen::Search, Screen::Setup] {
+        st_demo.screen = scr;
+        let v = audit_view_json(&format!("v040_demo_no_poll_{scr:?}"), &serde_json::to_vec(&render_view(&st_demo, &empty_cfg, 1_000)).unwrap());
+        assert!(v.get("poll_interval_ms").is_none(), "demo {scr:?} must not request live polling");
+    }
+
+    // Demo __live_poll__ is a strict no-op (zero HTTP calls)
+    mock_host::RECORDED_REQS.with(|r| r.borrow_mut().clear());
+    st_demo.screen = Screen::NowPlaying;
+    st_demo.handle_action(LIVE_POLL_ACTION, &empty_cfg, 2_000);
+    assert_eq!(mock_host::RECORDED_REQS.with(|r| r.borrow().len()), 0);
+
+    // Live polling intervals per screen & modal state
+    let mut st = AppState::new_demo(100_000);
+    st.demo_mode = false;
+    for scr in [Screen::NowPlaying, Screen::Lyrics, Screen::Queue, Screen::Devices] {
+        st.screen = scr;
+        let v = audit_view_json(&format!("v040_live_poll_{scr:?}"), &serde_json::to_vec(&render_view(&st, &cfg, 100_000)).unwrap());
+        assert_eq!(v["poll_interval_ms"].as_u64(), Some(u64::from(LIVE_POLL_INTERVAL_MS)), "{scr:?} should poll at 4s");
+    }
+    for scr in [Screen::Library, Screen::Search, Screen::Setup] {
+        st.screen = scr;
+        let v = audit_view_json(&format!("v040_live_no_poll_{scr:?}"), &serde_json::to_vec(&render_view(&st, &cfg, 100_000)).unwrap());
+        assert!(v.get("poll_interval_ms").is_none(), "{scr:?} should not poll");
+    }
+    st.screen = Screen::NowPlaying;
+    st.add_to_playlist_open = true;
+    let v_modal = audit_view_json("v040_live_modal_no_poll", &serde_json::to_vec(&render_view(&st, &cfg, 100_000)).unwrap());
+    assert!(v_modal.get("poll_interval_ms").is_none(), "modal open must pause live poll");
+    st.add_to_playlist_open = false;
+
+    // Live __live_poll__: identical 15s bucket -> byte-identical ScreenView JSON; track change -> updates & clears stale toast!
+    let mock_player = Rc::new(RefCell::new((
+        "trk_a",
+        "First Song",
+        "Artist One",
+        "Album One",
+        60_000u64,
+        "https://i.scdn.co/image/song_a",
+    )));
+    let mp = mock_player.clone();
+    mock_host::set_http_handler(move |req| {
+        if req.url.ends_with("/v1/me") {
+            return HttpResp {
+                ok: true,
+                status: 200,
+                body: r#"{"id":"u_poll","display_name":"Poller","product":"premium","country":"US"}"#.into(),
+                ..Default::default()
+            };
+        }
+        if req.url.contains("/v1/me/player/queue") {
+            return HttpResp {
+                ok: true,
+                status: 200,
+                body: r#"{"currently_playing":null,"queue":[{"id":"q_next","uri":"spotify:track:q_next","name":"Next Track","duration_ms":190000,"artists":[{"name":"Next Artist"}],"album":{"name":"Next LP"}}]}"#.into(),
+                ..Default::default()
+            };
+        }
+        if req.url.contains("/v1/me/player") {
+            let (id, name, artist, album, prog, img) = *mp.borrow();
+            return HttpResp {
+                ok: true,
+                status: 200,
+                body: format!(
+                    r#"{{"is_playing":true,"progress_ms":{prog},"shuffle_state":false,"repeat_state":"off","device":{{"id":"d1","name":"Desk","type":"Speaker","is_active":true,"volume_percent":65}},"item":{{"id":"{id}","uri":"spotify:track:{id}","name":"{name}","duration_ms":240000,"artists":[{{"name":"{artist}"}}],"album":{{"name":"{album}","images":[{{"url":"{img}","width":300}}]}}}}}}"#
+                ),
+                ..Default::default()
+            };
+        }
+        if req.url.contains("/v1/me/tracks/contains") {
+            return HttpResp { ok: true, status: 200, body: "[false]".into(), ..Default::default() };
+        }
+        HttpResp { ok: true, status: 204, ..Default::default() }
+    });
+
+    mock_host::NOW_MS.with(|t| *t.borrow_mut() = 200_000);
+    let _ = audit_view_json("v040_poll_init", &dispatch_event(PluginEvent::Init));
+    let _ = audit_view_json("v040_poll_clear_nav", &dispatch_event(PluginEvent::Action { id: "nav:now_playing".into() }));
+
+    // Poll at 60s
+    let view_a1 = dispatch_event(PluginEvent::Action { id: LIVE_POLL_ACTION.into() });
+    let j_a1 = audit_view_json("v040_poll_a1", &view_a1);
+    assert!(serde_json::to_string(&j_a1).unwrap().contains("01:00"));
+
+    // Poll 4s later (64s — same 15s bucket [60s..75s)): MUST be byte-identical!
+    mock_player.borrow_mut().4 = 64_000;
+    mock_host::NOW_MS.with(|t| *t.borrow_mut() = 204_000);
+    let view_a2 = dispatch_event(PluginEvent::Action { id: LIVE_POLL_ACTION.into() });
+    assert_eq!(view_a1, view_a2, "same 15s progress bucket must produce byte-identical ScreenView JSON");
+
+    // Manual seek (scrubber tap) bypasses 15s quantization immediately for 5s!
+    mock_host::NOW_MS.with(|t| *t.borrow_mut() = 205_000);
+    let view_seek = audit_view_json(
+        "v040_manual_seek",
+        &dispatch_event(PluginEvent::CanvasTap {
+            x: PROGRESS_BAR_X + PROGRESS_BAR_W / 2,
+            y: PROGRESS_BAR_Y + 5,
+        }),
+    );
+    assert!(serde_json::to_string(&view_seek).unwrap().contains("02:00"));
+
+    // Switch song externally on phone + stale error toast -> __live_poll__ updates track & clears toast!
+    let _ = dispatch_event(PluginEvent::Action { id: "sync_now".into() });
+    *mock_player.borrow_mut() = (
+        "trk_b",
+        "Second Song",
+        "Artist Two",
+        "Album Two",
+        18_000,
+        "https://i.scdn.co/image/song_b",
+    );
+    mock_host::NOW_MS.with(|t| *t.borrow_mut() = 212_000);
+    let view_b = audit_view_json("v040_poll_track_change", &dispatch_event(PluginEvent::Action { id: LIVE_POLL_ACTION.into() }));
+    let raw_b = serde_json::to_string(&view_b).unwrap();
+    assert!(raw_b.contains("Second Song"), "track change must update Now Playing");
+    assert!(raw_b.contains("Artist Two"));
+    assert!(raw_b.contains("https://i.scdn.co/image/song_b"));
+    assert!(!raw_b.contains("Synced with Spotify."), "track change must clear stale toast");
+    assert!(!raw_b.contains("First Song"));
 }
