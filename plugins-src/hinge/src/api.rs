@@ -31,7 +31,7 @@ const HINGE_BUILD_NUMBER: &str = "12400";
 const HINGE_OS_VERSION: &str = "26.0";
 const SENDBIRD_SDK_VERSION: &str = "4.26.0";
 const DEFAULT_TIMEOUT_MS: u64 = 12_000;
-const MAX_HYDRATE_BATCH: usize = 30;
+const MAX_HYDRATE_BATCH: usize = 12;
 
 // ---------------- Calico Sandbox HTTP Wire Types ----------------
 
@@ -635,19 +635,46 @@ impl<'a> HingeClient<'a> {
     // ---------------- 2. Prompts, Limits, Discover & Standouts ----------------
 
     pub fn fetch_prompts(&mut self) -> Result<BTreeMap<String, String>, String> {
+        #[derive(Deserialize)]
+        struct PromptItem {
+            #[serde(default, alias = "promptId", alias = "prompt_id")]
+            id: String,
+            #[serde(default, alias = "question", alias = "text")]
+            prompt: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum PromptsEnvelope {
+            Wrapped { prompts: Vec<PromptItem> },
+            Bare(Vec<PromptItem>),
+        }
+
         let _ = self.require_hinge_auth()?;
-        let val = self.hinge_request_json("POST", "/prompts", Some(json!({})), true)?;
+        let resp = self.hinge_request_raw("POST", "/prompts", Some(json!({})), true);
+        if looks_like_challenge(&resp.body) {
+            return Err(
+                "Hinge requested verification on your phone. Open Hinge on your phone or try again shortly."
+                    .into(),
+            );
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(self.map_http_error(&resp));
+        }
+        if resp.body.trim().is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let parsed = serde_json::from_str::<PromptsEnvelope>(&resp.body)
+            .map_err(|_| "Could not read Hinge's reply right now. Please try again.".to_string())?;
+        let items = match parsed {
+            PromptsEnvelope::Wrapped { prompts } => prompts,
+            PromptsEnvelope::Bare(prompts) => prompts,
+        };
         let mut catalog = BTreeMap::new();
-        let arr = get_val_any(&val, &["prompts"])
-            .and_then(Value::as_array)
-            .or_else(|| val.as_array());
-        if let Some(items) = arr {
-            for item in items {
-                let id = get_str_any(item, &["id", "promptId", "prompt_id"]).unwrap_or_default();
-                let text = get_str_any(item, &["prompt", "question", "text"]).unwrap_or_default();
-                if !id.is_empty() && !text.is_empty() {
-                    catalog.insert(id, text);
-                }
+        for item in items {
+            let id = item.id.trim();
+            let text = item.prompt.trim();
+            if !id.is_empty() && !text.is_empty() {
+                catalog.insert(id.to_string(), text.to_string());
             }
         }
         Ok(catalog)

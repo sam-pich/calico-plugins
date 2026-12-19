@@ -172,12 +172,16 @@ impl AppState {
             .and_then(|s| serde_json::from_str::<SessionCredentials>(&s).ok())
             .unwrap_or_default();
 
-        st.prompt_catalog = crate::kv_get(KV_PROMPTS_KEY)
-            .and_then(|s| serde_json::from_str::<BTreeMap<String, String>>(&s).ok())
-            .unwrap_or_default();
-
         st.absorb_config(cfg);
         st
+    }
+
+    fn ensure_prompt_catalog_loaded(&mut self) {
+        if self.prompt_catalog.is_empty() {
+            self.prompt_catalog = crate::kv_get(KV_PROMPTS_KEY)
+                .and_then(|s| serde_json::from_str::<BTreeMap<String, String>>(&s).ok())
+                .unwrap_or_default();
+        }
     }
 
     /// Synchronizes host-supplied config/secrets (e.g. from `/hinge-signin` QR or Settings)
@@ -1077,6 +1081,7 @@ impl AppState {
     // ---------------- Live Data Loaders (Budget-Safe <= 5 calls each) ----------------
 
     pub fn load_discover(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.ensure_prompt_catalog_loaded();
         let mut prompts_updated = false;
         {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
@@ -1351,6 +1356,7 @@ impl AppState {
     }
 
     pub fn load_standouts(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.ensure_prompt_catalog_loaded();
         let res = {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
             let r = client.fetch_standouts(&self.prompt_catalog);
@@ -1371,6 +1377,7 @@ impl AppState {
     }
 
     pub fn load_incoming_likes(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.ensure_prompt_catalog_loaded();
         let res = {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
             let r = client.fetch_incoming_likes(&self.prompt_catalog);
@@ -1438,6 +1445,7 @@ impl AppState {
     }
 
     pub fn load_matches(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.ensure_prompt_catalog_loaded();
         let res = {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
             let r = client.fetch_matches(&self.prompt_catalog);
@@ -1539,6 +1547,7 @@ impl AppState {
     // ---------------- Self Profile & Preferences ----------------
 
     pub fn load_self_profile(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.ensure_prompt_catalog_loaded();
         let res = {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
             let r = client.fetch_self_profile(&self.prompt_catalog);
