@@ -3,8 +3,62 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797637993,
+  "updated_epoch": 1797712868,
   "plugins": [
+    {
+      "id": "calico.anki",
+      "name": "Anki",
+      "version": "0.1.0",
+      "description": "Full-featured E-Ink Anki spaced-repetition studio with FSRS-5 & SM-2, nested decks, cloze & type-in diffs, furigana, card browser, analytics heatmap, custom study, and two-way AnkiConnect sync.",
+      "kind": "app",
+      "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/anki.calico-plugin",
+      "sha256": "743ff9f4c0aa3d7df9b94d148dc86eb843ff629feb2c2b86f750d62610c8e3c5",
+      "size_bytes": 283281,
+      "permissions": {
+        "network_domains": [
+          "ankiweb.net"
+        ],
+        "allow_custom_bridge": true,
+        "books_import": false,
+        "storage_kv": true,
+        "ui_screen": true,
+        "desk_widget": false,
+        "secrets": [
+          {
+            "key": "ankiconnect_key",
+            "label": "AnkiConnect API Key (Optional)",
+            "description": "Optional API key configured in your desktop AnkiConnect add-on settings."
+          }
+        ],
+        "config_fields": [
+          {
+            "key": "ankiconnect_url",
+            "label": "AnkiConnect URL",
+            "description": "Desktop AnkiConnect endpoint, e.g. http://192.168.1.50:8765",
+            "default_value": ""
+          },
+          {
+            "key": "sync_deck_filter",
+            "label": "Sync Deck Filter (Optional)",
+            "description": "Optional deck prefix to pull from AnkiConnect (blank = all decks)",
+            "default_value": ""
+          },
+          {
+            "key": "default_scheduler",
+            "label": "Default Scheduler",
+            "description": "fsrs5 or sm2",
+            "default_value": "fsrs5"
+          },
+          {
+            "key": "desired_retention",
+            "label": "FSRS Target Retention",
+            "description": "0.70 to 0.97 (default 0.90)",
+            "default_value": "0.90"
+          }
+        ]
+      },
+      "signature_hex": "f6fa1a45f7b0ac120fc6ae70d8fa2e70f9f016f65d7e38b3c2fab6da3901e0b5c4273ee0699f35966598eeeb63f8ef34c4e1d7683db0aed0a74e0d4fbbd9e30f"
+    },
     {
       "id": "calico.krillion",
       "name": "Krillion",
@@ -46,6 +100,78 @@
         "config_fields": []
       },
       "signature_hex": "7ba3587fe4966b6d3fcb623a736db31dc3946bbbfb304982ceffc09ae70849f1a4c904b79850a82087ae82847cb38413cbd9c833dbb886fb4f454bdffac8aa06"
+    },
+    {
+      "id": "calico.spotify",
+      "name": "Spotify",
+      "version": "0.1.0",
+      "description": "Spotify playback studio & library explorer for E-Ink: vinyl deck, synced LRCLIB lyrics, Connect devices, queue, playlists, podcasts, top tracks, radio, reading moods, sleep timer, OAuth2 PKCE QR handoff, and offline demo mode.",
+      "kind": "app",
+      "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/spotify.calico-plugin",
+      "sha256": "9d7e31411a6933c6ae53abfd1460133132dfaf3b30c2a5e191fa4d33339d1039",
+      "size_bytes": 253189,
+      "permissions": {
+        "network_domains": [
+          "api.spotify.com",
+          "accounts.spotify.com",
+          "lrclib.net"
+        ],
+        "allow_custom_bridge": true,
+        "books_import": false,
+        "storage_kv": true,
+        "ui_screen": true,
+        "desk_widget": false,
+        "secrets": [
+          {
+            "key": "access_token",
+            "label": "Spotify Access Token",
+            "description": "OAuth bearer token for Spotify Web API requests (optional when using refresh token or PKCE)."
+          },
+          {
+            "key": "refresh_token",
+            "label": "Spotify Refresh Token",
+            "description": "OAuth refresh token used with Client ID to renew expired access tokens automatically."
+          },
+          {
+            "key": "client_secret",
+            "label": "Spotify Client Secret (Optional)",
+            "description": "Optional confidential-app secret sent only during token refresh or authorization code exchange."
+          }
+        ],
+        "config_fields": [
+          {
+            "key": "client_id",
+            "label": "Spotify Client ID",
+            "description": "Client ID from your Spotify Developer Dashboard app (required for PKCE QR sign-in and token refresh).",
+            "default_value": ""
+          },
+          {
+            "key": "redirect_uri",
+            "label": "OAuth Redirect URI",
+            "description": "Redirect URI registered in your Spotify app for PKCE sign-in.",
+            "default_value": "http://127.0.0.1:8888/callback"
+          },
+          {
+            "key": "api_base_url",
+            "label": "Custom Spotify Bridge URL (Optional)",
+            "description": "Optional self-hosted proxy or local mock base URL (leave blank for https://api.spotify.com).",
+            "default_value": ""
+          },
+          {
+            "key": "lyrics_base_url",
+            "label": "Custom Lyrics URL (Optional)",
+            "description": "Optional LRCLIB-compatible base URL (leave blank for https://lrclib.net).",
+            "default_value": ""
+          },
+          {
+            "key": "default_market",
+            "label": "Market Region",
+            "description": "Two-letter ISO 3166-1 country code for search and catalog queries.",
+            "default_value": "US"
+          }
+        ]
+      },
+      "signature_hex": "e6269331caf999b255a79c6f4778d04d764c2de9758bde66d11bf591ca3fb52b8de0611bbf60bc29e6e03777f0432eb51e8507bef4a71c7eec154d12d1496a0d"
     },
     {
       "id": "calico.open.books",

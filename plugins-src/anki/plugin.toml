@@ -1,0 +1,44 @@
+id = "calico.anki"
+name = "Anki"
+version = "0.1.0"
+description = "Full-featured E-Ink Anki spaced-repetition studio with FSRS-5 & SM-2, nested decks, cloze & type-in diffs, furigana, card browser, analytics heatmap, custom study, and two-way AnkiConnect sync."
+author = "Calico"
+kind = "app"
+min_calico_api = 1
+entry_wasm = "plugin.wasm"
+
+[permissions]
+network_domains = ["ankiweb.net"]
+allow_custom_bridge = true
+books_import = false
+storage_kv = true
+ui_screen = true
+
+[[permissions.secrets]]
+key = "ankiconnect_key"
+label = "AnkiConnect API Key (Optional)"
+description = "Optional API key configured in your desktop AnkiConnect add-on settings."
+
+[[permissions.config_fields]]
+key = "ankiconnect_url"
+label = "AnkiConnect URL"
+description = "Desktop AnkiConnect endpoint, e.g. http://192.168.1.50:8765"
+default_value = ""
+
+[[permissions.config_fields]]
+key = "sync_deck_filter"
+label = "Sync Deck Filter (Optional)"
+description = "Optional deck prefix to pull from AnkiConnect (blank = all decks)"
+default_value = ""
+
+[[permissions.config_fields]]
+key = "default_scheduler"
+label = "Default Scheduler"
+description = "fsrs5 or sm2"
+default_value = "fsrs5"
+
+[[permissions.config_fields]]
+key = "desired_retention"
+label = "FSRS Target Retention"
+description = "0.70 to 0.97 (default 0.90)"
+default_value = "0.90"

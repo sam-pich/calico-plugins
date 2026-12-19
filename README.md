@@ -9,7 +9,7 @@ Signed WebAssembly plugin catalog and source monorepo for the official plugins s
 
 ## Layout
 
-- `plugins-src/` - Rust/WASM plugin sources (`krillion`, `open-books`, `oregon-trail`).
+- `plugins-src/` - Rust/WASM plugin sources (`anki`, `krillion`, `open-books`, `oregon-trail`, `spotify`).
 - `plugins/` - Built `*.calico-plugin` archives referenced by `repo.json`.
 - `scripts/build_and_sign.py` - Single build, stage, sign, and verify command.
 - `scripts/sign_catalog.py` - Ed25519 catalog and bundle signer (uses `~/.config/calico/official-plugin-repo.key`, never committed).
