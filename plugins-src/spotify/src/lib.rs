@@ -1,4 +1,4 @@
-//! Calico OS Spotify WASM Plugin (`calico.spotify` v0.2.0).
+//! Calico OS Spotify WASM Plugin (`calico.spotify` v0.3.0).
 //!
 //! Exports `calico_alloc`, `calico_handle_event`, and `calico_reset_scratch`
 //! using the zero-leak scratch arena pattern from `oregon-trail`.
@@ -233,7 +233,7 @@ fn load_api_config() -> ApiConfig {
         client_id: get_config("client_id"),
         client_secret: get_secret("client_secret"),
         redirect_uri: if redirect.trim().is_empty() {
-            "http://127.0.0.1:8888/callback".into()
+            state::DEFAULT_REDIRECT_URI.into()
         } else {
             redirect
         },
@@ -277,7 +277,7 @@ pub fn dispatch_event(event: PluginEvent) -> Vec<u8> {
         if force_reload || guard.is_none() {
             *guard = Some(AppState::load(now_ms, &cfg));
         }
-        let st = guard.get_or_insert_with(|| AppState::new_demo(now_ms));
+        let st = guard.get_or_insert_with(AppState::new_signed_out);
         match event {
             PluginEvent::Init => st.handle_init(&cfg, now_ms),
             PluginEvent::ConfigChanged => st.handle_config_changed(&cfg, now_ms),

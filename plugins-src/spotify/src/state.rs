@@ -15,22 +15,40 @@ pub const MAX_RECENT_SEARCHES: usize = 8;
 pub const MAX_AUDIO_FEAT_CACHE: usize = 64;
 pub const MAX_STATE_JSON_BYTES: usize = 180 * 1024;
 
-// Shared CanvasTap geometry constants (used by both state.rs and canvas.rs).
-pub const PROGRESS_BAR_X: u16 = 160;
-pub const PROGRESS_BAR_Y: u16 = 714;
-pub const PROGRESS_BAR_W: u16 = 944;
-pub const PROGRESS_TAP_X0: u16 = 148;
-pub const PROGRESS_TAP_X1: u16 = 1116;
-pub const PROGRESS_TAP_Y0: u16 = 678;
-pub const PROGRESS_TAP_Y1: u16 = 758;
+pub const DEFAULT_REDIRECT_URI: &str = "https://sampich.com/calico-spotify/callback/";
 
-pub const VOLUME_BAR_X: u16 = 168;
-pub const VOLUME_BAR_Y: u16 = 1172;
+// Shared CanvasTap geometry constants (used by both state.rs and canvas.rs).
+pub const PROGRESS_BAR_X: u16 = 88;
+pub const PROGRESS_BAR_Y: u16 = 874;
+pub const PROGRESS_BAR_W: u16 = 1088;
+pub const PROGRESS_TAP_X0: u16 = 72;
+pub const PROGRESS_TAP_X1: u16 = 1192;
+pub const PROGRESS_TAP_Y0: u16 = 844;
+pub const PROGRESS_TAP_Y1: u16 = 928;
+
+pub const VOLUME_BAR_X: u16 = 276;
+pub const VOLUME_BAR_Y: u16 = 1154;
 pub const VOLUME_BAR_W: u16 = 676;
-pub const VOLUME_TAP_X0: u16 = 156;
-pub const VOLUME_TAP_X1: u16 = 856;
-pub const VOLUME_TAP_Y0: u16 = 1136;
-pub const VOLUME_TAP_Y1: u16 = 1216;
+pub const VOLUME_TAP_X0: u16 = 256;
+pub const VOLUME_TAP_X1: u16 = 972;
+pub const VOLUME_TAP_Y0: u16 = 1124;
+pub const VOLUME_TAP_Y1: u16 = 1192;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -325,83 +343,137 @@ pub struct UserProfile {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrackInfo {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artists: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub album: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub year: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub duration_ms: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub explicit: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_episode: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub show_name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<AudioFeatures>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlaylistSummary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub track_count: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AlbumSummary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub year: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub track_count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ArtistSummary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genres: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub followers: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PodcastShow {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub publisher: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub episode_count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EpisodeSummary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub show_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub release_date: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub resume_position_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub fully_played: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConnectDevice {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device_type: String,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_active: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_restricted: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub volume_percent: u8,
 }
 
@@ -596,6 +668,74 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub fn new_signed_out() -> Self {
+        Self {
+            screen: Screen::Setup,
+            demo_mode: false,
+            input_target: InputTarget::Search,
+            add_to_playlist_open: false,
+            add_to_playlist_page: 0,
+            is_playing: false,
+            current_track: None,
+            progress_ms: 0,
+            progress_anchor_ms: 0,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume_percent: 50,
+            pre_mute_volume: 50,
+            current_liked: false,
+            sleep_timer: SleepTimer::Off,
+            sleep_deadline_ms: 0,
+            sleep_track_id: String::new(),
+            profile: None,
+            last_http_status: 0,
+            status_message: String::new(),
+            last_error: String::new(),
+            setup_page: 0,
+            phone_qr_open: false,
+            qr_handoff_open: false,
+            pkce: None,
+            features_cache: BTreeMap::new(),
+            lyric_size: LyricSize::Medium,
+            lyrics_page: 0,
+            current_lyrics: None,
+            library_tab: LibraryTab::Playlists,
+            library_page: 0,
+            drill_kind: DrillKind::None,
+            drill_id: String::new(),
+            drill_uri: String::new(),
+            drill_title: String::new(),
+            drill_tracks: Vec::new(),
+            drill_episodes: Vec::new(),
+            playlists: Vec::new(),
+            playlists_total: 0,
+            playlists_offset: 0,
+            liked_tracks: Vec::new(),
+            liked_total: 0,
+            liked_offset: 0,
+            albums: Vec::new(),
+            shows: Vec::new(),
+            top_show_artists: false,
+            top_range: TimeRange::MediumTerm,
+            top_tracks: Vec::new(),
+            top_artists: Vec::new(),
+            queue_tab: QueueTab::UpNext,
+            queue_page: 0,
+            queue_items: Vec::new(),
+            recent_items: Vec::new(),
+            devices: Vec::new(),
+            devices_page: 0,
+            search_query: String::new(),
+            search_filter: SearchFilter::Track,
+            search_page: 0,
+            search_results: SearchResults::default(),
+            recent_searches: Vec::new(),
+            show_moods: true,
+            token_cache: TokenCache::default(),
+            lyrics_cache: LyricsCache::default(),
+        }
+    }
+
     pub fn new_demo(now_ms: i64) -> Self {
         let (track, is_playing, progress_ms, shuffle, repeat, volume) = demo::demo_initial_playback();
         let lyrics = demo::demo_lyrics(&track.id, &track.name, &track.artists);
@@ -677,9 +817,12 @@ impl AppState {
     }
 
     pub fn load(now_ms: i64, cfg: &ApiConfig) -> Self {
-        let mut st = crate::kv_get(KV_STATE_KEY)
+        let saved_raw = crate::kv_get(KV_STATE_KEY);
+        let had_saved_state = saved_raw.is_some();
+        let mut st = saved_raw
             .and_then(|s| serde_json::from_str::<AppState>(&s).ok())
-            .unwrap_or_else(|| Self::new_demo(now_ms));
+            .unwrap_or_else(Self::new_signed_out);
+        let _ = now_ms;
 
         st.token_cache = crate::kv_get(KV_TOKEN_KEY)
             .and_then(|s| serde_json::from_str::<TokenCache>(&s).ok())
@@ -688,23 +831,79 @@ impl AppState {
             .and_then(|s| serde_json::from_str::<LyricsCache>(&s).ok())
             .unwrap_or_default();
 
-        // Automatically exit demo mode when live credentials are configured and user wasn't explicitly locked to demo?
-        // Actually if user saved empty state or first time with real creds, switch cleanly to live!
-        if !cfg.has_credentials() && st.token_cache.access_token.is_empty() && st.token_cache.refresh_token.is_empty() {
-            if !st.demo_mode {
-                st.demo_mode = true;
-                st.seed_demo_if_empty();
+        let has_auth = cfg.has_credentials()
+            || !st.token_cache.access_token.is_empty()
+            || !st.token_cache.refresh_token.is_empty();
+        if !has_auth {
+            let legacy_auto_demo = st.demo_mode
+                && (st.status_message.starts_with("Demo Preview")
+                    || st.status_message.starts_with("Demo Studio ready"));
+            if legacy_auto_demo {
+                let token_cache = st.token_cache;
+                let lyrics_cache = st.lyrics_cache;
+                st = Self::new_signed_out();
+                st.token_cache = token_cache;
+                st.lyrics_cache = lyrics_cache;
+            } else if !st.demo_mode {
+                st.screen = Screen::Setup;
             }
+        } else if !had_saved_state {
+            st.screen = Screen::NowPlaying;
         } else if st.demo_mode
             && st.profile.as_ref().is_some_and(|p| p.id == "demo_reader")
             && (st.status_message.starts_with("Demo Preview")
-                || st.status_message.starts_with("Demo Studio ready"))
+                || st.status_message.starts_with("Demo Studio ready")
+                || st.status_message.starts_with("Sample preview"))
         {
+            st.clear_catalog_state();
             st.demo_mode = false;
-            st.profile = None;
+            st.screen = Screen::NowPlaying;
             st.status_message = "Account found — connecting to Spotify.".into();
         }
         st
+    }
+
+    fn clear_catalog_state(&mut self) {
+        self.is_playing = false;
+        self.current_track = None;
+        self.progress_ms = 0;
+        self.progress_anchor_ms = 0;
+        self.current_liked = false;
+        self.sleep_timer = SleepTimer::Off;
+        self.sleep_deadline_ms = 0;
+        self.sleep_track_id.clear();
+        self.profile = None;
+        self.current_lyrics = None;
+        self.lyrics_page = 0;
+        self.add_to_playlist_open = false;
+        self.add_to_playlist_page = 0;
+        self.drill_kind = DrillKind::None;
+        self.drill_id.clear();
+        self.drill_uri.clear();
+        self.drill_title.clear();
+        self.drill_tracks.clear();
+        self.drill_episodes.clear();
+        self.playlists.clear();
+        self.playlists_total = 0;
+        self.playlists_offset = 0;
+        self.liked_tracks.clear();
+        self.liked_total = 0;
+        self.liked_offset = 0;
+        self.albums.clear();
+        self.shows.clear();
+        self.top_tracks.clear();
+        self.top_artists.clear();
+        self.queue_items.clear();
+        self.recent_items.clear();
+        self.devices.clear();
+        self.search_results = SearchResults::default();
+        self.search_query.clear();
+        self.show_moods = true;
+        self.library_page = 0;
+        self.queue_page = 0;
+        self.devices_page = 0;
+        self.search_page = 0;
+        self.setup_page = 0;
     }
 
     pub fn save_state(&mut self) {
@@ -786,8 +985,10 @@ impl AppState {
     }
 
     pub fn connection_mode_label(&self, cfg: &ApiConfig) -> &'static str {
-        if self.demo_mode || !self.has_live_auth(cfg) {
+        if self.demo_mode {
             "DEMO"
+        } else if !self.has_live_auth(cfg) {
+            "SIGNED OUT"
         } else if cfg.is_bridge() {
             "BRIDGE"
         } else {
@@ -975,11 +1176,22 @@ impl AppState {
         self.clear_error();
         let _ = self.check_sleep_timer(cfg, now_ms);
         if self.is_live(cfg) {
+            self.phone_qr_open = false;
+            self.qr_handoff_open = false;
+            if self.screen == Screen::Setup {
+                self.screen = Screen::NowPlaying;
+            }
             self.sync_live_dashboard(cfg, now_ms);
-        } else {
-            self.demo_mode = true;
+            if self.last_error.is_empty() {
+                let player_status = self.last_http_status;
+                self.sync_queue_and_devices_best_effort(cfg, now_ms, player_status == 204);
+                self.last_http_status = player_status;
+            }
+        } else if self.demo_mode {
             self.seed_demo_if_empty();
             self.ensure_demo_lyrics();
+        } else {
+            self.screen = Screen::Setup;
         }
         self.sync_input_target();
         self.save_state();
@@ -989,7 +1201,7 @@ impl AppState {
         self.clear_error();
         // Clear any pending PKCE verifier/QR session if OAuth client_id or redirect_uri changed.
         let cur_redirect = if cfg.redirect_uri.trim().is_empty() {
-            "http://127.0.0.1:8888/callback"
+            DEFAULT_REDIRECT_URI
         } else {
             cfg.redirect_uri.trim()
         };
@@ -1009,13 +1221,15 @@ impl AppState {
         let has_secret_token = !cfg.access_token_secret.trim().is_empty()
             || !cfg.refresh_token_secret.trim().is_empty();
         if has_secret_token {
+            let was_demo = self.demo_mode || self.profile.as_ref().is_some_and(|p| p.id == "demo_reader");
             self.pkce = None;
             self.qr_handoff_open = false;
             self.phone_qr_open = false;
             self.demo_mode = false;
-            if self.profile.as_ref().is_some_and(|p| p.id == "demo_reader") {
-                self.profile = None;
+            if was_demo {
+                self.clear_catalog_state();
             }
+            self.screen = Screen::NowPlaying;
             let fp = TokenCache::fingerprint(
                 cfg.client_id.trim(),
                 cfg.access_token_secret.trim(),
@@ -1027,8 +1241,11 @@ impl AppState {
                 self.save_token_cache();
             }
             self.sync_live_dashboard(cfg, now_ms);
+            let player_status = self.last_http_status;
             if self.last_error.is_empty() {
-                if self.last_http_status == 204 {
+                self.sync_queue_and_devices_best_effort(cfg, now_ms, player_status == 204);
+                self.last_http_status = player_status;
+                if player_status == 204 {
                     self.set_status("Connected to Spotify! No active playback device yet.", cfg);
                 } else {
                     self.set_status("Connected to Spotify!", cfg);
@@ -1045,24 +1262,20 @@ impl AppState {
                 self.save_token_cache();
             }
             if self.token_cache.access_token.is_empty() && self.token_cache.refresh_token.is_empty() {
-                let was_live = !self.demo_mode
-                    || self.profile.as_ref().is_some_and(|p| p.id != "demo_reader")
+                let was_live = self.profile.as_ref().is_some_and(|p| p.id != "demo_reader")
                     || !self.token_cache.config_fingerprint.is_empty();
-                if self.profile.as_ref().is_some_and(|p| p.id != "demo_reader") {
-                    self.profile = None;
-                }
                 if !self.token_cache.config_fingerprint.is_empty() {
                     self.token_cache.clear();
                     self.save_token_cache();
                 }
-                self.demo_mode = true;
                 self.phone_qr_open = false;
-                self.seed_demo_if_empty();
-                self.ensure_demo_lyrics();
                 if was_live {
-                    self.set_status("Signed out — playing sample tracks.", cfg);
-                } else {
-                    self.set_status("Demo Preview — sign in under Account for live playback.", cfg);
+                    self.clear_catalog_state();
+                    self.demo_mode = false;
+                    self.screen = Screen::Setup;
+                    self.set_status("Signed out.", cfg);
+                } else if !self.demo_mode {
+                    self.screen = Screen::Setup;
                 }
             }
         }
@@ -1082,16 +1295,19 @@ impl AppState {
             return;
         }
         if action_id == "modal:prev" {
-            self.add_to_playlist_page = self.add_to_playlist_page.saturating_sub(1);
-            self.save_state();
+            let next = self.add_to_playlist_page.saturating_sub(1);
+            if next != self.add_to_playlist_page {
+                self.add_to_playlist_page = next;
+                self.save_state();
+            }
             return;
         }
         if action_id == "modal:next" {
-            let total = self.playlists.len().div_ceil(7).max(1);
+            let total = self.add_to_playlist_total_pages();
             if self.add_to_playlist_page + 1 < total {
                 self.add_to_playlist_page += 1;
+                self.save_state();
             }
-            self.save_state();
             return;
         }
         if action_id == "open:add_to_playlist" {
@@ -1111,6 +1327,7 @@ impl AppState {
         }
 
         if let Some(target) = action_id.strip_prefix("nav:") {
+            self.status_message.clear();
             self.add_to_playlist_open = false;
             self.qr_handoff_open = false;
             self.phone_qr_open = false;
@@ -1162,10 +1379,19 @@ impl AppState {
                     Screen::Queue => self.load_active_queue_tab(cfg, now_ms),
                     Screen::Library => self.load_active_library_tab(cfg, now_ms),
                     Screen::Lyrics => self.load_current_lyrics(cfg, now_ms, true),
-                    _ => self.sync_live_dashboard(cfg, now_ms),
+                    _ => {
+                        self.sync_live_dashboard(cfg, now_ms);
+                        if self.last_error.is_empty() {
+                            let player_status = self.last_http_status;
+                            self.sync_queue_and_devices_best_effort(cfg, now_ms, player_status == 204);
+                            self.last_http_status = player_status;
+                        }
+                    }
                 }
+            } else if self.demo_mode {
+                self.set_status("Sample preview — open Account to sign in.", cfg);
             } else {
-                self.set_status("Sample library ready — sign in under Account for live playback.", cfg);
+                self.set_status("Not signed in yet — tap Sign in with Phone (QR).", cfg);
             }
             self.save_state();
             return;
@@ -1194,11 +1420,18 @@ impl AppState {
             } else if sub == "refresh" {
                 self.load_current_lyrics(cfg, now_ms, true);
             } else if sub == "prev" {
-                self.lyrics_page = self.lyrics_page.saturating_sub(1);
+                let next = self.lyrics_page.saturating_sub(1);
+                if next != self.lyrics_page {
+                    self.lyrics_page = next;
+                } else {
+                    return;
+                }
             } else if sub == "next" {
                 let total = self.lyrics_total_pages();
                 if self.lyrics_page + 1 < total {
                     self.lyrics_page += 1;
+                } else {
+                    return;
                 }
             } else if sub == "follow" {
                 self.auto_page_lyrics(now_ms);
@@ -1225,13 +1458,20 @@ impl AppState {
                 self.drill_kind = DrillKind::None;
                 self.library_page = 0;
             } else if sub == "prev" {
-                self.library_page = self.library_page.saturating_sub(1);
-                self.ensure_library_window(cfg, now_ms);
+                let next = self.library_page.saturating_sub(1);
+                if next != self.library_page {
+                    self.library_page = next;
+                    self.ensure_library_window(cfg, now_ms);
+                } else {
+                    return;
+                }
             } else if sub == "next" {
                 let total_pages = self.current_library_total_pages();
                 if self.library_page + 1 < total_pages {
                     self.library_page += 1;
                     self.ensure_library_window(cfg, now_ms);
+                } else {
+                    return;
                 }
             } else if sub == "top_tracks" {
                 self.top_show_artists = false;
@@ -1330,6 +1570,8 @@ impl AppState {
                         explicit: false,
                         is_episode: true,
                         show_name: ep.show_name,
+                        artist_id: String::new(),
+                        image_url: ep.image_url,
                         features: None,
                     };
                     let start_pos = if ep.fully_played { 0 } else { ep.resume_position_ms };
@@ -1397,7 +1639,17 @@ impl AppState {
         if let Some(idx_s) = action_id.strip_prefix("top_tr:radio:") {
             if let Ok(idx) = idx_s.parse::<usize>() {
                 if let Some(tr) = self.top_tracks.get(idx).cloned() {
-                    self.start_radio(Some(&tr.id), None, &tr.name, cfg, now_ms);
+                    let artist_id = (!tr.artist_id.is_empty()).then_some(tr.artist_id.as_str());
+                    let fallback_q = first_artist_name(&tr.artists);
+                    self.start_radio(
+                        Some(&tr.id),
+                        None,
+                        artist_id,
+                        Some(fallback_q),
+                        &tr.name,
+                        cfg,
+                        now_ms,
+                    );
                 }
             }
             self.save_state();
@@ -1406,7 +1658,15 @@ impl AppState {
         if let Some(idx_s) = action_id.strip_prefix("top_art:radio:") {
             if let Ok(idx) = idx_s.parse::<usize>() {
                 if let Some(art) = self.top_artists.get(idx).cloned() {
-                    self.start_radio(None, Some(&art.id), &art.name, cfg, now_ms);
+                    self.start_radio(
+                        None,
+                        Some(&art.id),
+                        Some(&art.id),
+                        Some(&art.name),
+                        &art.name,
+                        cfg,
+                        now_ms,
+                    );
                 }
             }
             self.save_state();
@@ -1415,7 +1675,17 @@ impl AppState {
         if action_id == "radio:current" {
             if let Some(cur) = self.current_track.clone() {
                 if !cur.is_episode {
-                    self.start_radio(Some(&cur.id), None, &cur.name, cfg, now_ms);
+                    let artist_id = (!cur.artist_id.is_empty()).then_some(cur.artist_id.as_str());
+                    let fallback_q = first_artist_name(&cur.artists);
+                    self.start_radio(
+                        Some(&cur.id),
+                        None,
+                        artist_id,
+                        Some(fallback_q),
+                        &cur.name,
+                        cfg,
+                        now_ms,
+                    );
                 }
             }
             self.save_state();
@@ -1435,15 +1705,20 @@ impl AppState {
                     self.queue_page = 0;
                     self.load_active_queue_tab(cfg, now_ms);
                 }
-                "prev" => self.queue_page = self.queue_page.saturating_sub(1),
+                "prev" => {
+                    let next = self.queue_page.saturating_sub(1);
+                    if next != self.queue_page {
+                        self.queue_page = next;
+                    } else {
+                        return;
+                    }
+                }
                 "next" => {
-                    let count = match self.queue_tab {
-                        QueueTab::UpNext => self.queue_items.len(),
-                        QueueTab::Recent => self.recent_items.len(),
-                    };
-                    let total_pages = count.div_ceil(6).max(1);
+                    let total_pages = self.queue_total_pages();
                     if self.queue_page + 1 < total_pages {
                         self.queue_page += 1;
+                    } else {
+                        return;
                     }
                 }
                 "refresh" => self.load_active_queue_tab(cfg, now_ms),
@@ -1478,11 +1753,18 @@ impl AppState {
             if sub == "refresh" {
                 self.fetch_devices(cfg, now_ms);
             } else if sub == "prev" {
-                self.devices_page = self.devices_page.saturating_sub(1);
+                let next = self.devices_page.saturating_sub(1);
+                if next != self.devices_page {
+                    self.devices_page = next;
+                } else {
+                    return;
+                }
             } else if sub == "next" {
-                let total_pages = self.devices.len().div_ceil(4).max(1);
+                let total_pages = self.devices_total_pages();
                 if self.devices_page + 1 < total_pages {
                     self.devices_page += 1;
+                } else {
+                    return;
                 }
             } else if let Some(i_s) = sub.strip_prefix("transfer:") {
                 if let Ok(i) = i_s.parse::<usize>() {
@@ -1540,18 +1822,18 @@ impl AppState {
                 self.show_moods = true;
                 self.search_query.clear();
             } else if sub == "prev" {
-                self.search_page = self.search_page.saturating_sub(1);
+                let next = self.search_page.saturating_sub(1);
+                if next != self.search_page {
+                    self.search_page = next;
+                } else {
+                    return;
+                }
             } else if sub == "next" {
-                let count = match self.search_filter {
-                    SearchFilter::Track => self.search_results.tracks.len(),
-                    SearchFilter::Album => self.search_results.albums.len(),
-                    SearchFilter::Artist => self.search_results.artists.len(),
-                    SearchFilter::Playlist => self.search_results.playlists.len(),
-                    SearchFilter::Show => self.search_results.shows.len(),
-                };
-                let total_pages = count.div_ceil(6).max(1);
+                let total_pages = self.search_total_pages();
                 if self.search_page + 1 < total_pages {
                     self.search_page += 1;
+                } else {
+                    return;
                 }
             } else if let Some(i_s) = sub.strip_prefix("play_tr:") {
                 if let Ok(i) = i_s.parse::<usize>() {
@@ -1575,7 +1857,15 @@ impl AppState {
             } else if let Some(i_s) = sub.strip_prefix("radio_art:") {
                 if let Ok(i) = i_s.parse::<usize>() {
                     if let Some(art) = self.search_results.artists.get(i).cloned() {
-                        self.start_radio(None, Some(&art.id), &art.name, cfg, now_ms);
+                        self.start_radio(
+                            None,
+                            Some(&art.id),
+                            Some(&art.id),
+                            Some(&art.name),
+                            &art.name,
+                            cfg,
+                            now_ms,
+                        );
                     }
                 }
             } else if let Some(i_s) = sub.strip_prefix("open_pl:") {
@@ -1614,7 +1904,7 @@ impl AppState {
                         );
                     } else {
                         let redirect = if cfg.redirect_uri.trim().is_empty() {
-                            "http://127.0.0.1:8888/callback"
+                            DEFAULT_REDIRECT_URI
                         } else {
                             cfg.redirect_uri.trim()
                         };
@@ -1644,17 +1934,33 @@ impl AppState {
                         self.set_error("Not signed in yet — tap Sign in on Phone (QR).".into(), cfg);
                     }
                 }
+                "enter_demo" => {
+                    self.demo_mode = true;
+                    self.phone_qr_open = false;
+                    self.qr_handoff_open = false;
+                    self.seed_demo_if_empty();
+                    self.ensure_demo_lyrics();
+                    self.screen = Screen::NowPlaying;
+                    self.set_status("Sample preview — open Account to sign in.", cfg);
+                }
                 "toggle_demo" => {
                     self.demo_mode = !self.demo_mode;
                     if self.demo_mode {
                         self.seed_demo_if_empty();
                         self.ensure_demo_lyrics();
-                        self.set_status("Demo Preview enabled — playing sample tracks.", cfg);
+                        self.set_status("Sample preview — open Account to sign in.", cfg);
                     } else if self.has_live_auth(cfg) {
+                        self.clear_catalog_state();
                         self.sync_live_dashboard(cfg, now_ms);
+                        if self.last_error.is_empty() {
+                            let player_status = self.last_http_status;
+                            self.sync_queue_and_devices_best_effort(cfg, now_ms, player_status == 204);
+                            self.last_http_status = player_status;
+                        }
                     } else {
-                        self.demo_mode = true;
-                        self.set_error("Sign in first to switch to live playback.".into(), cfg);
+                        self.clear_catalog_state();
+                        self.screen = Screen::Setup;
+                        self.set_status("Exited sample preview.", cfg);
                     }
                 }
                 "clear_cache" => {
@@ -1669,10 +1975,10 @@ impl AppState {
                     self.pkce = None;
                     self.phone_qr_open = false;
                     self.qr_handoff_open = false;
-                    self.profile = None;
-                    self.demo_mode = true;
-                    self.seed_demo_if_empty();
-                    self.set_status("Signed out — playing sample tracks.", cfg);
+                    self.clear_catalog_state();
+                    self.demo_mode = false;
+                    self.screen = Screen::Setup;
+                    self.set_status("Signed out.", cfg);
                 }
                 _ => {}
             }
@@ -1715,18 +2021,152 @@ impl AppState {
         self.save_state();
     }
 
-    pub fn handle_page_change(&mut self, page: usize, cfg: &ApiConfig, now_ms: i64) {
-        match self.screen {
-            Screen::Setup => self.setup_page = page,
-            Screen::Library => self.library_page = page,
-            Screen::Queue => self.queue_page = page,
-            Screen::Devices => self.devices_page = page,
-            Screen::Search => self.search_page = page,
-            Screen::Lyrics => self.lyrics_page = page,
-            Screen::NowPlaying => {}
+    pub fn search_total_pages(&self) -> usize {
+        let count = match self.search_filter {
+            SearchFilter::Track => self.search_results.tracks.len(),
+            SearchFilter::Album => self.search_results.albums.len(),
+            SearchFilter::Artist => self.search_results.artists.len(),
+            SearchFilter::Playlist => self.search_results.playlists.len(),
+            SearchFilter::Show => self.search_results.shows.len(),
+        };
+        count.div_ceil(6).max(1)
+    }
+
+    pub fn queue_total_pages(&self) -> usize {
+        let count = match self.queue_tab {
+            QueueTab::UpNext => self.queue_items.len(),
+            QueueTab::Recent => self.recent_items.len(),
+        };
+        count.div_ceil(6).max(1)
+    }
+
+    pub fn devices_total_pages(&self) -> usize {
+        self.devices.len().div_ceil(4).max(1)
+    }
+
+    pub fn add_to_playlist_total_pages(&self) -> usize {
+        self.playlists.len().div_ceil(7).max(1)
+    }
+
+    pub fn active_page_and_total(&self) -> (usize, usize) {
+        if self.add_to_playlist_open {
+            let tp = self.add_to_playlist_total_pages();
+            return (self.add_to_playlist_page.min(tp - 1), tp);
         }
-        let _ = self.check_sleep_timer(cfg, now_ms);
-        self.save_state();
+        match self.screen {
+            Screen::NowPlaying => {
+                if self.current_track.is_some() {
+                    (1, 3)
+                } else {
+                    (0, 1)
+                }
+            }
+            Screen::Lyrics => {
+                let tp = self.lyrics_total_pages();
+                (self.lyrics_page.min(tp - 1), tp)
+            }
+            Screen::Library => {
+                let tp = self.current_library_total_pages();
+                (self.library_page.min(tp - 1), tp)
+            }
+            Screen::Search => {
+                if self.show_moods || self.search_query.is_empty() {
+                    (0, 1)
+                } else {
+                    let tp = self.search_total_pages();
+                    (self.search_page.min(tp - 1), tp)
+                }
+            }
+            Screen::Queue => {
+                let tp = self.queue_total_pages();
+                (self.queue_page.min(tp - 1), tp)
+            }
+            Screen::Devices => {
+                let tp = self.devices_total_pages();
+                (self.devices_page.min(tp - 1), tp)
+            }
+            Screen::Setup => (0, 1),
+        }
+    }
+
+    pub fn handle_page_change(&mut self, page: usize, cfg: &ApiConfig, now_ms: i64) {
+        let slept = self.check_sleep_timer(cfg, now_ms);
+        if self.add_to_playlist_open {
+            let tp = self.add_to_playlist_total_pages();
+            let next = page.min(tp - 1);
+            let changed = next != self.add_to_playlist_page;
+            self.add_to_playlist_page = next;
+            if changed || slept {
+                self.save_state();
+            }
+            return;
+        }
+        let mut dirty = slept;
+        match self.screen {
+            Screen::NowPlaying => {
+                if self.current_track.is_some() {
+                    if page > 1 {
+                        self.skip_next(cfg, now_ms);
+                        dirty = true;
+                    } else if page < 1 {
+                        self.skip_prev(cfg, now_ms);
+                        dirty = true;
+                    }
+                }
+            }
+            Screen::Lyrics => {
+                let tp = self.lyrics_total_pages();
+                let next = page.min(tp - 1);
+                if next != self.lyrics_page {
+                    self.lyrics_page = next;
+                    dirty = true;
+                }
+            }
+            Screen::Library => {
+                let tp = self.current_library_total_pages();
+                let next = page.min(tp - 1);
+                if next != self.library_page {
+                    self.library_page = next;
+                    self.ensure_library_window(cfg, now_ms);
+                    dirty = true;
+                }
+            }
+            Screen::Search => {
+                if !self.show_moods && !self.search_query.is_empty() {
+                    let tp = self.search_total_pages();
+                    let next = page.min(tp - 1);
+                    if next != self.search_page {
+                        self.search_page = next;
+                        dirty = true;
+                    }
+                }
+            }
+            Screen::Queue => {
+                let tp = self.queue_total_pages();
+                let next = page.min(tp - 1);
+                if next != self.queue_page {
+                    self.queue_page = next;
+                    dirty = true;
+                }
+            }
+            Screen::Devices => {
+                let tp = self.devices_total_pages();
+                let next = page.min(tp - 1);
+                if next != self.devices_page {
+                    self.devices_page = next;
+                    dirty = true;
+                }
+            }
+            Screen::Setup => {
+                if self.setup_page != 0 {
+                    self.setup_page = 0;
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            self.save_state();
+        }
     }
 
     pub fn handle_canvas_tap(&mut self, x: u16, y: u16, cfg: &ApiConfig, now_ms: i64) {
@@ -2130,11 +2570,6 @@ impl AppState {
                         if let Ok(liked) = c.check_saved_track(&tr.id) {
                             self.current_liked = liked;
                         }
-                        if !self.features_cache.contains_key(&tr.id) {
-                            if let Ok(feat) = c.get_audio_features(&tr.id) {
-                                self.features_cache.insert(tr.id.clone(), feat);
-                            }
-                        }
                     }
                     if changed {
                         self.current_lyrics = self.lyrics_cache.get(&tr.id).cloned();
@@ -2164,6 +2599,34 @@ impl AppState {
         }
     }
 
+    fn sync_queue_and_devices_best_effort(
+        &mut self,
+        cfg: &ApiConfig,
+        now_ms: i64,
+        update_volume_from_device: bool,
+    ) {
+        let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
+        if let Ok((cur, items)) = c.get_queue() {
+            self.queue_items = items;
+            if self.current_track.is_none() {
+                if let Some(tr) = cur {
+                    self.current_track = Some(tr);
+                }
+            }
+        }
+        if let Ok(list) = c.get_devices() {
+            if update_volume_from_device {
+                if let Some(active) = list.iter().find(|d| d.is_active) {
+                    self.volume_percent = active.volume_percent;
+                }
+            }
+            self.devices = list;
+        }
+        if c.cache_dirty {
+            self.save_token_cache();
+        }
+    }
+
     fn refresh_player_only(&mut self, cfg: &ApiConfig, now_ms: i64) {
         let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
         if let Ok(Some(snap)) = c.get_player() {
@@ -2176,10 +2639,6 @@ impl AppState {
                 let changed = self.current_track.as_ref().map(|x| x.id.as_str()) != Some(&tr.id);
                 if tr.is_episode {
                     self.current_liked = false;
-                } else if !tr.id.is_empty() && !self.features_cache.contains_key(&tr.id) {
-                    if let Ok(feat) = c.get_audio_features(&tr.id) {
-                        self.features_cache.insert(tr.id.clone(), feat);
-                    }
                 }
                 if changed {
                     self.lyrics_page = 0;
@@ -2478,7 +2937,7 @@ impl AppState {
         self.library_page = 0;
         if self.is_live(cfg) {
             let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
-            let res = c.get_album_tracks(&alb.id, &alb.name);
+            let res = c.get_album_tracks(&alb.id, &alb.name, &alb.image_url);
             self.last_http_status = c.last_status;
             if c.cache_dirty {
                 self.save_token_cache();
@@ -2500,7 +2959,7 @@ impl AppState {
         self.library_page = 0;
         if self.is_live(cfg) {
             let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
-            let res = c.get_show_episodes(&show.id, &show.name);
+            let res = c.get_show_episodes(&show.id, &show.name, &show.image_url);
             self.last_http_status = c.last_status;
             if c.cache_dirty {
                 self.save_token_cache();
@@ -2554,6 +3013,7 @@ impl AppState {
                     owner: "Calico Reader".into(),
                     track_count: 0,
                     description: "Created offline in Demo Studio.".into(),
+                    image_url: String::new(),
                 },
             );
             self.set_status(format!("Created demo playlist \"{name}\"."), cfg);
@@ -2610,18 +3070,49 @@ impl AppState {
         &mut self,
         seed_track: Option<&str>,
         seed_artist: Option<&str>,
+        fallback_artist_id: Option<&str>,
+        fallback_query: Option<&str>,
         label: &str,
         cfg: &ApiConfig,
         now_ms: i64,
     ) {
         if self.is_live(cfg) {
             let mut c = SpotifyClient::new(cfg, &mut self.token_cache, now_ms);
-            let res = c.get_recommendations(seed_track, seed_artist);
+            let mut final_res = c.get_recommendations(seed_track, seed_artist);
+            let rec_status = c.last_status;
+            let should_fallback = match &final_res {
+                Ok(tracks) => tracks.is_empty(),
+                Err(_) => matches!(rec_status, 400 | 403 | 404 | 410),
+            };
+            if should_fallback {
+                let mut got_fallback = false;
+                if let Some(aid) = seed_artist.or(fallback_artist_id).filter(|s| !s.is_empty()) {
+                    match c.get_artist_top_tracks(aid) {
+                        Ok(tracks) if !tracks.is_empty() => {
+                            final_res = Ok(tracks);
+                            got_fallback = true;
+                        }
+                        Ok(_) => {}
+                        Err(e) => final_res = Err(e),
+                    }
+                }
+                if !got_fallback {
+                    if let Some(q) = fallback_query.map(str::trim).filter(|s| !s.is_empty()) {
+                        match c.search(q, SearchFilter::Track) {
+                            Ok(found) if !found.tracks.is_empty() => {
+                                final_res = Ok(found.tracks);
+                            }
+                            Ok(_) => {}
+                            Err(e) => final_res = Err(e),
+                        }
+                    }
+                }
+            }
             self.last_http_status = c.last_status;
             if c.cache_dirty {
                 self.save_token_cache();
             }
-            match res {
+            match final_res {
                 Ok(tracks) if !tracks.is_empty() => {
                     self.drill_kind = DrillKind::Radio;
                     self.drill_uri.clear();
@@ -2631,7 +3122,7 @@ impl AppState {
                     self.library_page = 0;
                     self.set_status(format!("Generated radio from \"{label}\"."), cfg);
                 }
-                Ok(_) => self.set_status("No recommendations returned.", cfg),
+                Ok(_) => self.set_status("No radio tracks found for this selection.", cfg),
                 Err(e) => self.set_error(e, cfg),
             }
         } else {
@@ -2968,12 +3459,20 @@ impl AppState {
         }
         match res {
             Ok(()) => {
+                let was_demo = self.demo_mode || self.profile.as_ref().is_some_and(|p| p.id == "demo_reader");
                 self.qr_handoff_open = false;
                 self.phone_qr_open = false;
                 self.pkce = None;
                 self.demo_mode = false;
+                if was_demo {
+                    self.clear_catalog_state();
+                }
+                self.screen = Screen::NowPlaying;
                 self.sync_live_dashboard(cfg, now_ms);
                 if self.last_error.is_empty() {
+                    let player_status = self.last_http_status;
+                    self.sync_queue_and_devices_best_effort(cfg, now_ms, player_status == 204);
+                    self.last_http_status = player_status;
                     self.set_status("Connected to Spotify!", cfg);
                 }
                 self.sync_input_target();
@@ -2983,6 +3482,10 @@ impl AppState {
             }
         }
     }
+}
+
+pub fn first_artist_name(artists: &str) -> &str {
+    artists.split(',').next().unwrap_or(artists).trim()
 }
 
 pub fn format_ms(ms: u64) -> String {

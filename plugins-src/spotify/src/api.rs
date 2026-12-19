@@ -747,7 +747,12 @@ impl<'a> SpotifyClient<'a> {
             .unwrap_or_default())
     }
 
-    pub fn get_album_tracks(&mut self, album_id: &str, album_name: &str) -> Result<Vec<TrackInfo>, String> {
+    pub fn get_album_tracks(
+        &mut self,
+        album_id: &str,
+        album_name: &str,
+        album_image_url: &str,
+    ) -> Result<Vec<TrackInfo>, String> {
         let resp = self.request(
             "GET",
             &format!("/v1/albums/{}/tracks?limit=30", percent_encode(album_id)),
@@ -764,6 +769,9 @@ impl<'a> SpotifyClient<'a> {
                         let mut tr = parse_item_as_track(t)?;
                         if tr.album.is_empty() {
                             tr.album = album_name.to_string();
+                        }
+                        if tr.image_url.is_empty() && !album_image_url.is_empty() {
+                            tr.image_url = album_image_url.to_string();
                         }
                         Some(tr)
                     })
@@ -791,6 +799,7 @@ impl<'a> SpotifyClient<'a> {
         &mut self,
         show_id: &str,
         show_name: &str,
+        show_image_url: &str,
     ) -> Result<Vec<EpisodeSummary>, String> {
         let resp = self.request(
             "GET",
@@ -802,7 +811,11 @@ impl<'a> SpotifyClient<'a> {
         Ok(val
             .get("items")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|e| parse_episode(e, show_name)).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| parse_episode(e, show_name, show_image_url))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -833,6 +846,22 @@ impl<'a> SpotifyClient<'a> {
             .get("items")
             .and_then(|v| v.as_array())
             .map(|arr| arr.iter().filter_map(parse_artist).collect())
+            .unwrap_or_default())
+    }
+
+    pub fn get_artist_top_tracks(&mut self, artist_id: &str) -> Result<Vec<TrackInfo>, String> {
+        let path = format!(
+            "/v1/artists/{}/top-tracks?market={}",
+            percent_encode(artist_id),
+            self.cfg.market_code(),
+        );
+        let resp = self.request("GET", &path, None)?;
+        let val: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|_| "Could not read artist top tracks.".to_string())?;
+        Ok(val
+            .get("tracks")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(parse_item_as_track).collect())
             .unwrap_or_default())
     }
 
@@ -907,7 +936,7 @@ impl<'a> SpotifyClient<'a> {
         );
         let mut headers = BTreeMap::new();
         headers.insert("Accept".into(), "application/json".into());
-        headers.insert("User-Agent".into(), "CalicoOS-Spotify/0.1.0".into());
+        headers.insert("User-Agent".into(), "CalicoOS-Spotify/0.3.0".into());
         let req = HttpReq {
             method: "GET".into(),
             url,
@@ -929,6 +958,40 @@ impl<'a> SpotifyClient<'a> {
             &resp.body,
         ))
     }
+}
+
+/// Pick the best cover image URL (~300px, width in `240..=640`, closest to `300`,
+/// falling back to the first valid `https://` URL) for fast Kindle downloads.
+pub fn pick_spotify_image(images: Option<&serde_json::Value>) -> String {
+    let Some(arr) = images.and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut best_in_range: Option<(u64, &str)> = None;
+    let mut fallback: Option<&str> = None;
+    for img in arr {
+        let Some(url) = img.get("url").and_then(|u| u.as_str()).map(str::trim) else {
+            continue;
+        };
+        if !url.starts_with("https://") || url.bytes().any(|b| b <= b' ' || b == b'"') {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(url);
+        }
+        if let Some(w) = img.get("width").and_then(|w| w.as_u64()) {
+            if (240..=640).contains(&w) {
+                let dist = w.abs_diff(300);
+                if best_in_range.is_none_or(|(best_d, _)| dist < best_d) {
+                    best_in_range = Some((dist, url));
+                }
+            }
+        }
+    }
+    best_in_range
+        .map(|(_, u)| u)
+        .or(fallback)
+        .unwrap_or("")
+        .to_string()
 }
 
 // ---------------- Safe JSON Parsers ----------------
@@ -989,6 +1052,10 @@ fn parse_item_as_track(v: &serde_json::Value) -> Option<TrackInfo> {
             .and_then(|x| x.as_str())
             .unwrap_or("");
         let year = release.get(..4).unwrap_or("").to_string();
+        let mut image_url = pick_spotify_image(v.get("images"));
+        if image_url.is_empty() {
+            image_url = pick_spotify_image(v.pointer("/show/images"));
+        }
         return Some(TrackInfo {
             id,
             uri,
@@ -1000,6 +1067,8 @@ fn parse_item_as_track(v: &serde_json::Value) -> Option<TrackInfo> {
             explicit,
             is_episode: true,
             show_name,
+            artist_id: String::new(),
+            image_url,
             features: None,
         });
     }
@@ -1014,6 +1083,11 @@ fn parse_item_as_track(v: &serde_json::Value) -> Option<TrackInfo> {
                 .join(", ")
         })
         .unwrap_or_default();
+    let artist_id = v
+        .pointer("/artists/0/id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     let album = v
         .pointer("/album/name")
         .and_then(|x| x.as_str())
@@ -1025,6 +1099,13 @@ fn parse_item_as_track(v: &serde_json::Value) -> Option<TrackInfo> {
         .and_then(|s| s.get(..4))
         .unwrap_or("")
         .to_string();
+    let mut image_url = pick_spotify_image(v.pointer("/album/images"));
+    if image_url.is_empty() {
+        image_url = pick_spotify_image(v.get("images"));
+    }
+    if image_url.is_empty() {
+        image_url = pick_spotify_image(v.pointer("/show/images"));
+    }
 
     Some(TrackInfo {
         id,
@@ -1037,6 +1118,8 @@ fn parse_item_as_track(v: &serde_json::Value) -> Option<TrackInfo> {
         explicit,
         is_episode: false,
         show_name: String::new(),
+        artist_id,
+        image_url,
         features: None,
     })
 }
@@ -1070,6 +1153,7 @@ fn parse_playlist(v: &serde_json::Value) -> Option<PlaylistSummary> {
                 .and_then(|x| x.as_str())
                 .unwrap_or(""),
         ),
+        image_url: pick_spotify_image(v.get("images")),
     })
 }
 
@@ -1109,6 +1193,7 @@ fn parse_album(v: &serde_json::Value) -> Option<AlbumSummary> {
             .get("total_tracks")
             .and_then(|x| x.as_u64())
             .unwrap_or(0) as usize,
+        image_url: pick_spotify_image(v.get("images")),
     })
 }
 
@@ -1142,6 +1227,7 @@ fn parse_artist(v: &serde_json::Value) -> Option<ArtistSummary> {
             .pointer("/followers/total")
             .and_then(|x| x.as_u64())
             .unwrap_or(0),
+        image_url: pick_spotify_image(v.get("images")),
     })
 }
 
@@ -1168,10 +1254,15 @@ fn parse_show(v: &serde_json::Value) -> Option<PodcastShow> {
             .get("total_episodes")
             .and_then(|x| x.as_u64())
             .unwrap_or(0) as usize,
+        image_url: pick_spotify_image(v.get("images")),
     })
 }
 
-fn parse_episode(v: &serde_json::Value, show_name: &str) -> Option<EpisodeSummary> {
+fn parse_episode(
+    v: &serde_json::Value,
+    show_name: &str,
+    show_image_url: &str,
+) -> Option<EpisodeSummary> {
     if v.is_null() {
         return None;
     }
@@ -1185,6 +1276,10 @@ fn parse_episode(v: &serde_json::Value, show_name: &str) -> Option<EpisodeSummar
         .pointer("/resume_point/fully_played")
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
+    let mut image_url = pick_spotify_image(v.get("images"));
+    if image_url.is_empty() && !show_image_url.is_empty() {
+        image_url = show_image_url.to_string();
+    }
     Some(EpisodeSummary {
         id: id.to_string(),
         uri: v
@@ -1202,6 +1297,7 @@ fn parse_episode(v: &serde_json::Value, show_name: &str) -> Option<EpisodeSummar
         duration_ms: v.get("duration_ms").and_then(|x| x.as_u64()).unwrap_or(0),
         resume_position_ms,
         fully_played,
+        image_url,
     })
 }
 

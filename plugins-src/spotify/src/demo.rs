@@ -76,6 +76,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 72.0,
                 key: 3, // D# / Eb
@@ -95,6 +97,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 96.0,
                 key: 5, // F
@@ -114,6 +118,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 66.0,
                 key: 2, // D
@@ -133,6 +139,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 82.0,
                 key: 9, // A
@@ -152,6 +160,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 88.0,
                 key: 7, // G
@@ -171,6 +181,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 108.0,
                 key: 0, // C
@@ -190,6 +202,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: true,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 76.0,
                 key: 4, // E
@@ -209,6 +223,8 @@ pub fn demo_tracks() -> Vec<TrackInfo> {
             explicit: false,
             is_episode: false,
             show_name: String::new(),
+            artist_id: String::new(),
+            image_url: String::new(),
             features: Some(AudioFeatures {
                 tempo: 68.0,
                 key: 11, // B
@@ -336,6 +352,7 @@ pub fn demo_playlists() -> Vec<PlaylistSummary> {
             owner: "Calico Reader".into(),
             track_count: 5,
             description: "Quiet piano, tape drones, and slow jazz for long chapters.".into(),
+            image_url: String::new(),
         },
         PlaylistSummary {
             id: "demo_pl_2".into(),
@@ -344,6 +361,7 @@ pub fn demo_playlists() -> Vec<PlaylistSummary> {
             owner: "Calico Reader".into(),
             track_count: 4,
             description: "Minimalist instrumentals inspired by Ulm & Braun design.".into(),
+            image_url: String::new(),
         },
         PlaylistSummary {
             id: "demo_pl_3".into(),
@@ -352,6 +370,7 @@ pub fn demo_playlists() -> Vec<PlaylistSummary> {
             owner: "Curated".into(),
             track_count: 3,
             description: "Soft acoustic warmth for overcast afternoons.".into(),
+            image_url: String::new(),
         },
         PlaylistSummary {
             id: "demo_pl_4".into(),
@@ -360,6 +379,7 @@ pub fn demo_playlists() -> Vec<PlaylistSummary> {
             owner: "Curated".into(),
             track_count: 3,
             description: "Clear counterpoint for deep concentration.".into(),
+            image_url: String::new(),
         },
     ]
 }
@@ -384,6 +404,7 @@ pub fn demo_albums() -> Vec<AlbumSummary> {
             artist: "Nils Lindholm".into(),
             year: "2024".into(),
             track_count: 3,
+            image_url: String::new(),
         },
         AlbumSummary {
             id: "demo_alb_2".into(),
@@ -392,6 +413,7 @@ pub fn demo_albums() -> Vec<AlbumSummary> {
             artist: "Haruki Trio".into(),
             year: "2023".into(),
             track_count: 3,
+            image_url: String::new(),
         },
         AlbumSummary {
             id: "demo_alb_3".into(),
@@ -400,6 +422,7 @@ pub fn demo_albums() -> Vec<AlbumSummary> {
             artist: "Tape Deck Collective".into(),
             year: "2025".into(),
             track_count: 2,
+            image_url: String::new(),
         },
     ]
 }
@@ -421,6 +444,7 @@ pub fn demo_shows() -> Vec<PodcastShow> {
             name: "Objects of Quiet Design".into(),
             publisher: "Paper Press Audio".into(),
             episode_count: 3,
+            image_url: String::new(),
         },
         PodcastShow {
             id: "demo_show_2".into(),
@@ -428,6 +452,7 @@ pub fn demo_shows() -> Vec<PodcastShow> {
             name: "Deep Reading Notes".into(),
             publisher: "Calico Essays".into(),
             episode_count: 2,
+            image_url: String::new(),
         },
     ]
 }
@@ -444,6 +469,7 @@ pub fn demo_episodes(show_id: &str) -> Vec<EpisodeSummary> {
                 duration_ms: 2_280_000,
                 resume_position_ms: 912_000,
                 fully_played: false,
+                image_url: String::new(),
             },
             EpisodeSummary {
                 id: "demo_ep_2".into(),
@@ -454,6 +480,7 @@ pub fn demo_episodes(show_id: &str) -> Vec<EpisodeSummary> {
                 duration_ms: 1_940_000,
                 resume_position_ms: 340_000,
                 fully_played: false,
+                image_url: String::new(),
             },
             EpisodeSummary {
                 id: "demo_ep_3".into(),
@@ -464,6 +491,7 @@ pub fn demo_episodes(show_id: &str) -> Vec<EpisodeSummary> {
                 duration_ms: 2_460_000,
                 resume_position_ms: 2_460_000,
                 fully_played: true,
+                image_url: String::new(),
             },
         ],
         _ => vec![
@@ -476,6 +504,7 @@ pub fn demo_episodes(show_id: &str) -> Vec<EpisodeSummary> {
                 duration_ms: 1_620_000,
                 resume_position_ms: 480_000,
                 fully_played: false,
+                image_url: String::new(),
             },
             EpisodeSummary {
                 id: "demo_ep_5".into(),
@@ -486,6 +515,7 @@ pub fn demo_episodes(show_id: &str) -> Vec<EpisodeSummary> {
                 duration_ms: 1_890_000,
                 resume_position_ms: 0,
                 fully_played: false,
+                image_url: String::new(),
             },
         ],
     }
@@ -536,6 +566,7 @@ pub fn demo_top_artists() -> Vec<ArtistSummary> {
             name: "Nils Lindholm".into(),
             genres: "modern classical · ambient".into(),
             followers: 142_800,
+            image_url: String::new(),
         },
         ArtistSummary {
             id: "art_2".into(),
@@ -543,6 +574,7 @@ pub fn demo_top_artists() -> Vec<ArtistSummary> {
             name: "Haruki Trio".into(),
             genres: "modal jazz · piano trio".into(),
             followers: 98_420,
+            image_url: String::new(),
         },
         ArtistSummary {
             id: "art_3".into(),
@@ -550,6 +582,7 @@ pub fn demo_top_artists() -> Vec<ArtistSummary> {
             name: "Tape Deck Collective".into(),
             genres: "lo-fi beats · instrumental".into(),
             followers: 215_300,
+            image_url: String::new(),
         },
         ArtistSummary {
             id: "art_4".into(),
@@ -557,6 +590,7 @@ pub fn demo_top_artists() -> Vec<ArtistSummary> {
             name: "Maren Solberg".into(),
             genres: "nordic folk · acoustic".into(),
             followers: 64_150,
+            image_url: String::new(),
         },
     ]
 }

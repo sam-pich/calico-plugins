@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797720436,
+  "updated_epoch": 1797722300,
   "plugins": [
     {
       "id": "calico.anki",
@@ -194,17 +194,30 @@
     {
       "id": "calico.spotify",
       "name": "Spotify",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "description": "Calm E-Ink Spotify player for Kindle: Now Playing sleeve deck, synced lyrics, playlists, saved songs, albums, podcasts, search, reading moods, queue, speaker switching, sleep timer, one-scan phone sign-in, and offline Demo Preview.",
       "kind": "app",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/spotify.calico-plugin",
-      "sha256": "7f7d119b4e81ecd06e9037b498bd484454d86619ed1a92c0a9084b05eebb2878",
-      "size_bytes": 228325,
+      "sha256": "64b09f61343130c3d3ef6626bf40b9db48a26774174bc4940e0fa4208a5fb993",
+      "size_bytes": 232874,
       "permissions": {
         "network_domains": [
           "api.spotify.com",
           "accounts.spotify.com",
-          "lrclib.net"
+          "lrclib.net",
+          "i.scdn.co",
+          "mosaic.scdn.co",
+          "image-cdn-ak.spotifycdn.com",
+          "image-cdn-fa.spotifycdn.com",
+          "seeded-session-images.scdn.co",
+          "dailymix-images.scdn.co",
+          "wrapped-images.spotifycdn.com",
+          "lineup-images.scdn.co",
+          "t.scdn.co",
+          "charts-images.scdn.co",
+          "newjams-images.scdn.co",
+          "thisis-images.spotifycdn.com",
+          "blend-playlist-covers.spotifycdn.com"
         ],
         "allow_custom_bridge": true,
         "books_import": false,
@@ -239,7 +252,7 @@
             "key": "redirect_uri",
             "label": "Return Web Address",
             "description": "Leave at the default unless you host your own sign-in helper page.",
-            "default_value": "http://127.0.0.1:8888/callback"
+            "default_value": "https://sampich.com/calico-spotify/callback/"
           },
           {
             "key": "api_base_url",
@@ -261,7 +274,7 @@
           }
         ]
       },
-      "signature_hex": "1e512c5f49de3fa1d367d5c34213ab73963dc3085353b13a11d821c494dde724253895adfa63306ba1982945722fdbd5577d935a018823e7c5046a739d33f20e"
+      "signature_hex": "54e8926189cf8ad808a768812592df0f97159b2410e873fe00b966bdc8e6edba7d0b305ddf29604cc031882d04146703ee94abbc94b9d4b06d86812478490608"
     },
     {
       "id": "calico.open.books",
