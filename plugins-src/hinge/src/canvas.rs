@@ -353,6 +353,28 @@ impl Builder {
         });
     }
 
+    fn prefetch_remote(&mut self, urls: impl IntoIterator<Item = String>) {
+        let mut slot = 0usize;
+        for raw in urls {
+            if slot >= 3 {
+                break;
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if self.remote_assets.values().any(|existing| existing == trimmed) {
+                continue;
+            }
+            if self.remote_assets.len() >= MAX_REMOTE_ASSETS {
+                break;
+            }
+            let key = format!("__prefetch__{slot}");
+            self.remote_assets.insert(key, trimmed.to_string());
+            slot += 1;
+        }
+    }
+
     fn hit(&mut self, id: impl Into<String>, x: i16, y: i16, w: u16, h: u16, label: impl Into<String>) {
         self.cmds.push(CanvasCmd::HitRegion {
             id: id.into(),
@@ -1906,6 +1928,27 @@ fn draw_discover(b: &mut Builder, state: &AppState) {
     } else {
         b.pill_btn("discover:refresh", 776, dock_y, 440, dock_h, "Refresh Feed", true, 20);
     }
+
+    let disc_idx = state
+        .discover_idx
+        .min(state.discover_profiles.len().saturating_sub(1));
+    let mut prefetch_urls = Vec::with_capacity(3);
+    if let Some(next_photo) = p.photos.get(page + 1) {
+        if !next_photo.url.trim().is_empty() {
+            prefetch_urls.push(next_photo.url.clone());
+        }
+    }
+    if let Some(next_prof) = state.discover_profiles.get(disc_idx + 1) {
+        if let Some(url) = next_prof.primary_photo_url() {
+            prefetch_urls.push(url.to_string());
+        }
+    }
+    if let Some(after_next_prof) = state.discover_profiles.get(disc_idx + 2) {
+        if let Some(url) = after_next_prof.primary_photo_url() {
+            prefetch_urls.push(url.to_string());
+        }
+    }
+    b.prefetch_remote(prefetch_urls);
 }
 
 fn draw_discover_empty(b: &mut Builder, state: &AppState) {
@@ -2741,6 +2784,24 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
     b.hit("standouts:send_rose", 302, 1376, 660, 96, "Send Rose with Note");
 
     b.quiet_btn("standouts:next", 986, 1376, 230, 96, "Next →", 19);
+
+    let mut prefetch_urls = Vec::with_capacity(3);
+    if state.standouts.len() > 1 {
+        let next_idx = (idx + 1) % state.standouts.len();
+        if let Some(url) = state.standouts.get(next_idx).and_then(|pr| pr.primary_photo_url()) {
+            prefetch_urls.push(url.to_string());
+        }
+    }
+    if let Some(second_photo) = p
+        .photos
+        .iter()
+        .map(|ph| ph.url.trim())
+        .filter(|u| !u.is_empty())
+        .nth(1)
+    {
+        prefetch_urls.push(second_photo.to_string());
+    }
+    b.prefetch_remote(prefetch_urls);
 }
 
 // ---------------- Screen 3: Likes You ----------------
@@ -2825,6 +2886,36 @@ fn draw_likes_you(b: &mut Builder, state: &AppState) {
     };
 
     draw_incoming_like_detail(b, like);
+
+    let cur_idx = state
+        .likes_idx
+        .min(state.incoming_likes.len().saturating_sub(1));
+    let mut prefetch_urls = Vec::with_capacity(3);
+    if state.incoming_likes.len() > 1 {
+        let next_idx = (cur_idx + 1) % state.incoming_likes.len();
+        if let Some(url) = state
+            .incoming_likes
+            .get(next_idx)
+            .and_then(|l| l.profile.as_ref())
+            .and_then(|pr| pr.primary_photo_url())
+        {
+            prefetch_urls.push(url.to_string());
+        }
+    }
+    if let Some(second_photo) = like
+        .profile
+        .as_ref()
+        .and_then(|pr| {
+            pr.photos
+                .iter()
+                .map(|ph| ph.url.trim())
+                .filter(|u| !u.is_empty())
+                .nth(1)
+        })
+    {
+        prefetch_urls.push(second_photo.to_string());
+    }
+    b.prefetch_remote(prefetch_urls);
 }
 
 fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {

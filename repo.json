@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797718339,
+  "updated_epoch": 1797719130,
   "plugins": [
     {
       "id": "calico.anki",
@@ -68,12 +68,12 @@
     {
       "id": "calico.hinge",
       "name": "Hinge",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "description": "Calm monochrome Hinge client for Kindle: sign in via Phone QR or SMS, browse live profiles, photos, and prompts, send thoughtful likes, comments, and roses, view Standouts and Likes You, chat with matches, and manage your profile and preferences.",
       "kind": "app",
       "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/hinge.calico-plugin",
-      "sha256": "edfcfb2b5a4c0c3154a2756300fbf15fc593f4ce6027524bbe9a21a415b3d786",
-      "size_bytes": 241405,
+      "sha256": "0937d3c84748013071bf94668c944c0699e47bc781b5f0298222d728d63f1a10",
+      "size_bytes": 244621,
       "permissions": {
         "network_domains": [
           "prod-api.hingeaws.net",
@@ -147,7 +147,7 @@
           }
         ]
       },
-      "signature_hex": "d4dc0cd0ea9637ae60defa36992f7aa41b6dce2006874fdc0fa13d0652890163559387dfa990f6522efdc8c430ef4999de7f7b8f65851f817d401ce7ab21320f"
+      "signature_hex": "e530377b16919230dbd770c6696e2df882c43eccdb7199cdac05392776d23b07a4cd750a99c530e83a544c489759aa9efee115f7223244c7e9d3d551cbd10209"
     },
     {
       "id": "calico.krillion",

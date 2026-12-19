@@ -4,7 +4,9 @@
 //! mock wire responses strictly inside `#[cfg(test)]` to verify real
 //! `prod-api.hingeaws.net` + SendBird protocol fidelity and 1264x1680 E-Ink invariants.
 
-use crate::api::{iso_no_millis, random_uuid, ApiConfig, HttpReq, HttpResp};
+use crate::api::{
+    iso_no_millis, optimize_hinge_photo_url, random_uuid, ApiConfig, HttpReq, HttpResp,
+};
 use crate::canvas::render_view;
 use crate::model::{
     AuthFlowState, BoundingBox, ChatMessage, Coordinate, IncomingLike, LikeDraft, LikeLimit,
@@ -2168,4 +2170,431 @@ fn hinge_v10_view_token_post_hydration_likes_left_question_id_and_409_426() {
     let err = client.initiate_sms("+15551234567").unwrap_err();
     assert!(err.contains("newer app version"), "expected 426 message, got: {err}");
     assert!(sess.installed, "409 on /identity/install should mark installed=true");
+}
+
+// ---------------- 10. v0.2.0 Turbo Upgrades: Photo Transform, Prefetch, Slim State ----------------
+
+#[test]
+fn optimize_hinge_photo_url_rewrites_only_raw_media_hingenexus_uploads() {
+    let raw = "https://media.hingenexus.com/image/upload/v1700000000/abc/portrait.jpg";
+    let expected = "https://media.hingenexus.com/image/upload/c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75/v1700000000/abc/portrait.jpg";
+    let once = optimize_hinge_photo_url(raw);
+    assert_eq!(once, expected);
+    // Idempotent
+    assert_eq!(optimize_hinge_photo_url(&once), expected);
+
+    // Already has a transform segment (comma or known Cloudinary prefix)
+    for already in [
+        "https://media.hingenexus.com/image/upload/c_fill,w_320,h_320/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/c_thumb/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/w_640/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/h_640/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/f_auto/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/q_80/v1/p.jpg",
+        "https://media.hingenexus.com/image/upload/e_grayscale/v1/p.jpg",
+    ] {
+        assert_eq!(optimize_hinge_photo_url(already), already);
+    }
+
+    // Other hosts and non-/image/upload/ paths remain strictly untouched
+    for untouched in [
+        "https://cdn.hingenexus.com/test/100001_0.jpg",
+        "https://cdn.hingenexus.com/image/upload/v1/100001.jpg",
+        "https://media.hingenexus.com/test/900001.jpg",
+        "https://example.com/image/upload/v1/photo.jpg",
+        "https://media.hingenexus.com/image/upload/",
+    ] {
+        assert_eq!(optimize_hinge_photo_url(untouched), untouched);
+    }
+
+    // Verify send_like strips our injected transform before sending back to Hinge
+    setup_mock();
+    configure_signed_in_secrets();
+    let cfg = crate::load_api_config();
+    let mut sess = SessionCredentials {
+        identity_id: TEST_SELF_ID.into(),
+        hinge_token: TEST_HINGE_SECRET.into(),
+        ..Default::default()
+    };
+    mock_host::set_http_handler(|req: &HttpReq| {
+        if req.url.ends_with("/rate/v2/initiate") {
+            return ok_json(json!({ "match": false }));
+        }
+        ok_json(json!({}))
+    });
+    let mut client = crate::api::HingeClient::new(&cfg, &mut sess, 1_900_000_000_000);
+    let draft = LikeDraft {
+        subject_id: "12345".into(),
+        rating_token: "rt-1".into(),
+        origin: "compatibles".into(),
+        profile_name: "Elena".into(),
+        profile_age: 28,
+        target_kind: LikeTargetKind::Photo,
+        target_index: 0,
+        target_heading: "Photo 1".into(),
+        target_excerpt: String::new(),
+        photo: Some(PhotoAsset {
+            url: expected.into(),
+            ..Default::default()
+        }),
+        prompt: None,
+        comment: String::new(),
+        use_rose: false,
+        from_standouts: false,
+    };
+    let _ = client.send_like(&draft).unwrap();
+    mock_host::RECORDED_REQS.with(|r| {
+        let reqs = r.borrow();
+        let rate = reqs
+            .iter()
+            .find(|q| q.url.ends_with("/rate/v2/initiate"))
+            .expect("rate request");
+        let body: Value = serde_json::from_str(rate.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["content"]["photo"]["url"].as_str(), Some(raw));
+    });
+}
+
+#[test]
+fn discover_standouts_and_likes_emit_visible_plus_prefetch_assets() {
+    let make_prof = |id: &str, name: &str, photos: &[&str]| PublicProfile {
+        subject_id: id.into(),
+        first_name: name.into(),
+        age: 27,
+        photos: photos
+            .iter()
+            .map(|u| PhotoAsset {
+                url: (*u).into(),
+                ..Default::default()
+            })
+            .collect(),
+        answers: vec![PromptAnswer {
+            question: "Simple pleasures".into(),
+            answer: "Coffee and rain".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let cfg = ApiConfig::default();
+    let mut st = AppState::new_signed_out();
+    st.session = SessionCredentials {
+        identity_id: TEST_SELF_ID.into(),
+        hinge_token: TEST_HINGE_SECRET.into(),
+        ..Default::default()
+    };
+    st.auth_flow = AuthFlowState::SignedIn;
+    st.screen = Screen::Discover;
+    st.discover_loaded = true;
+    st.discover_profiles = vec![
+        make_prof(
+            "p0",
+            "Alice",
+            &[
+                "https://media.hingenexus.com/p0_0.jpg",
+                "https://media.hingenexus.com/p0_1.jpg",
+            ],
+        ),
+        make_prof("p1", "Bea", &["https://media.hingenexus.com/p1_0.jpg"]),
+        make_prof("p2", "Cara", &["https://media.hingenexus.com/p2_0.jpg"]),
+    ];
+    st.discover_idx = 0;
+    st.card_page = 0;
+
+    let view = render_view(&st, &cfg, 1_900_000_000_000);
+    let visible_keys: Vec<&String> = view
+        .remote_assets
+        .keys()
+        .filter(|k| !k.starts_with("__prefetch__"))
+        .collect();
+    assert_eq!(visible_keys.len(), 1);
+    assert_eq!(
+        view.remote_assets.get(visible_keys[0]).map(String::as_str),
+        Some("https://media.hingenexus.com/p0_0.jpg")
+    );
+    assert_eq!(
+        view.remote_assets.get("__prefetch__0").map(String::as_str),
+        Some("https://media.hingenexus.com/p0_1.jpg")
+    );
+    assert_eq!(
+        view.remote_assets.get("__prefetch__1").map(String::as_str),
+        Some("https://media.hingenexus.com/p1_0.jpg")
+    );
+    assert_eq!(
+        view.remote_assets.get("__prefetch__2").map(String::as_str),
+        Some("https://media.hingenexus.com/p2_0.jpg")
+    );
+    audit_view_json("discover_prefetch", &serde_json::to_vec(&view).unwrap());
+
+    // Standouts: visible primary + prefetch next card primary + second photo on current card
+    st.screen = Screen::Standouts;
+    st.standouts = vec![
+        make_prof(
+            "s0",
+            "Dana",
+            &[
+                "https://media.hingenexus.com/s0_0.jpg",
+                "https://media.hingenexus.com/s0_1.jpg",
+            ],
+        ),
+        make_prof("s1", "Eva", &["https://media.hingenexus.com/s1_0.jpg"]),
+    ];
+    st.standout_idx = 0;
+    let s_view = render_view(&st, &cfg, 1_900_000_000_000);
+    assert_eq!(
+        s_view.remote_assets.get("__prefetch__0").map(String::as_str),
+        Some("https://media.hingenexus.com/s1_0.jpg")
+    );
+    assert_eq!(
+        s_view.remote_assets.get("__prefetch__1").map(String::as_str),
+        Some("https://media.hingenexus.com/s0_1.jpg")
+    );
+    audit_view_json("standouts_prefetch", &serde_json::to_vec(&s_view).unwrap());
+
+    // Likes You: visible primary + prefetch next card primary + second photo on current card
+    st.screen = Screen::LikesYou;
+    st.incoming_likes = vec![
+        IncomingLike {
+            subject_id: "l0".into(),
+            profile: Some(make_prof(
+                "l0",
+                "Fay",
+                &[
+                    "https://media.hingenexus.com/l0_0.jpg",
+                    "https://media.hingenexus.com/l0_1.jpg",
+                ],
+            )),
+            ..Default::default()
+        },
+        IncomingLike {
+            subject_id: "l1".into(),
+            profile: Some(make_prof("l1", "Gina", &["https://media.hingenexus.com/l1_0.jpg"])),
+            ..Default::default()
+        },
+    ];
+    st.likes_idx = 0;
+    let l_view = render_view(&st, &cfg, 1_900_000_000_000);
+    assert_eq!(
+        l_view.remote_assets.get("__prefetch__0").map(String::as_str),
+        Some("https://media.hingenexus.com/l1_0.jpg")
+    );
+    assert_eq!(
+        l_view.remote_assets.get("__prefetch__1").map(String::as_str),
+        Some("https://media.hingenexus.com/l0_1.jpg")
+    );
+    audit_view_json("likes_prefetch", &serde_json::to_vec(&l_view).unwrap());
+}
+
+#[test]
+fn slim_model_serialization_omits_defaults_and_round_trips() {
+    let minimal_profile = PublicProfile {
+        subject_id: "u1".into(),
+        ..Default::default()
+    };
+    let min_json = serde_json::to_string(&minimal_profile).unwrap();
+    assert_eq!(min_json, r#"{"subject_id":"u1"}"#);
+    assert_eq!(
+        serde_json::from_str::<PublicProfile>(&min_json).unwrap(),
+        minimal_profile
+    );
+
+    let full_profile = PublicProfile {
+        subject_id: "u2".into(),
+        rating_token: "rt".into(),
+        origin: "compatibles".into(),
+        first_name: "Maya".into(),
+        age: 29,
+        height_cm: Some(170),
+        height_display: "5'7\"".into(),
+        location: "Brooklyn".into(),
+        hometown: "Portland".into(),
+        job_title: "Editor".into(),
+        work: "Press".into(),
+        school: "Reed".into(),
+        dating_intention: "Long-term".into(),
+        drinking: "Sometimes".into(),
+        smoking: "No".into(),
+        religion: "None".into(),
+        politics: "Moderate".into(),
+        selfie_verified: true,
+        photos: vec![
+            PhotoAsset {
+                url: "https://media.hingenexus.com/a.jpg".into(),
+                ..Default::default()
+            },
+            PhotoAsset {
+                url: "https://media.hingenexus.com/b.jpg".into(),
+                content_id: "c1".into(),
+                cdn_id: "cdn1".into(),
+                caption: "Park".into(),
+                prompt_id: "pr1".into(),
+                prompt_text: "Favorite spot".into(),
+                selfie_verified: true,
+                bounding_box: Some(BoundingBox {
+                    top_left: Some(Coordinate { x: 0.1, y: 0.2 }),
+                    bottom_right: Some(Coordinate { x: 0.9, y: 0.8 }),
+                }),
+                location: "NYC".into(),
+            },
+        ],
+        answers: vec![PromptAnswer {
+            content_id: "a1".into(),
+            prompt_id: "q1".into(),
+            question: "Q".into(),
+            answer: "A".into(),
+        }],
+        extras: vec![VideoOrVoicePrompt {
+            id: "e1".into(),
+            prompt_id: "ep1".into(),
+            question: "Voice".into(),
+            url: "https://example.com/v.mp3".into(),
+            transcript: "Hi".into(),
+            is_poll: true,
+            poll_options: vec!["Tea".into(), "Coffee".into()],
+        }],
+        is_standout: true,
+        standout_reason: "Great prompt".into(),
+    };
+    let full_json = serde_json::to_string(&full_profile).unwrap();
+    assert_eq!(
+        serde_json::from_str::<PublicProfile>(&full_json).unwrap(),
+        full_profile
+    );
+
+    let minimal_photo_json = serde_json::to_string(&full_profile.photos[0]).unwrap();
+    assert_eq!(
+        minimal_photo_json,
+        r#"{"url":"https://media.hingenexus.com/a.jpg"}"#
+    );
+
+    let minimal_like = IncomingLike {
+        subject_id: "l1".into(),
+        ..Default::default()
+    };
+    let like_json = serde_json::to_string(&minimal_like).unwrap();
+    assert_eq!(like_json, r#"{"subject_id":"l1"}"#);
+    assert_eq!(
+        serde_json::from_str::<IncomingLike>(&like_json).unwrap(),
+        minimal_like
+    );
+
+    let minimal_match = MatchChannel {
+        channel_url: "ch1".into(),
+        peer_id: "p1".into(),
+        ..Default::default()
+    };
+    let match_json = serde_json::to_string(&minimal_match).unwrap();
+    assert_eq!(match_json, r#"{"channel_url":"ch1","peer_id":"p1"}"#);
+    assert_eq!(
+        serde_json::from_str::<MatchChannel>(&match_json).unwrap(),
+        minimal_match
+    );
+
+    let full_match = MatchChannel {
+        channel_url: "ch2".into(),
+        peer_id: "p2".into(),
+        peer_name: "Sam".into(),
+        peer_age: 30,
+        peer_photo_url: "https://media.hingenexus.com/p2.jpg".into(),
+        peer_location: "Manhattan".into(),
+        initiator_id: "p2".into(),
+        match_note: "Hello".into(),
+        last_message: "Hey!".into(),
+        last_sender_id: "p2".into(),
+        last_message_at_ms: 1_700_000_000_000,
+        your_turn: true,
+        unread_count: 2,
+    };
+    let full_match_json = serde_json::to_string(&full_match).unwrap();
+    assert_eq!(
+        serde_json::from_str::<MatchChannel>(&full_match_json).unwrap(),
+        full_match
+    );
+
+    let minimal_extra = VideoOrVoicePrompt::default();
+    assert_eq!(serde_json::to_string(&minimal_extra).unwrap(), "{}");
+    let minimal_answer = PromptAnswer::default();
+    assert_eq!(serde_json::to_string(&minimal_answer).unwrap(), "{}");
+}
+
+#[test]
+fn state_bounds_cap_discover_at_12_skips_redundant_session_save_and_caches_like_limit() {
+    setup_mock();
+    configure_signed_in_secrets();
+    install_full_hinge_mock(false, false);
+
+    // 1. Initial load fetches /likelimit once
+    let _ = dispatch_event(PluginEvent::Init);
+    let limit_calls_after_init = mock_host::RECORDED_REQS.with(|r| {
+        r.borrow()
+            .iter()
+            .filter(|q| q.url.ends_with("/likelimit"))
+            .count()
+    });
+    assert_eq!(limit_calls_after_init, 1);
+
+    // 2. Read-only taps do not rewrite KV_SESSION_KEY
+    let cur_session = crate::kv_get(KV_SESSION_KEY).unwrap();
+    let spaced_session = format!(" {cur_session} ");
+    crate::kv_set(KV_SESSION_KEY, &spaced_session);
+    reset_cached_state();
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "banner:dismiss".into(),
+    });
+    assert_eq!(crate::kv_get(KV_SESSION_KEY).as_deref(), Some(spaced_session.as_str()));
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "tab:discover".into(),
+    });
+    assert_eq!(crate::kv_get(KV_SESSION_KEY).as_deref(), Some(spaced_session.as_str()));
+    let _ = dispatch_event(PluginEvent::PageChange { page: 0 });
+    assert_eq!(crate::kv_get(KV_SESSION_KEY).as_deref(), Some(spaced_session.as_str()));
+
+    // 3. Auto-load via filter skips /likelimit because like_limit_loaded == true
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "discover:filter:new_here".into(),
+    });
+    let limit_calls_after_filter = mock_host::RECORDED_REQS.with(|r| {
+        r.borrow()
+            .iter()
+            .filter(|q| q.url.ends_with("/likelimit"))
+            .count()
+    });
+    assert_eq!(limit_calls_after_filter, 1);
+
+    // 4. Explicit discover:refresh DOES refresh /likelimit
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "discover:refresh".into(),
+    });
+    let limit_calls_after_refresh = mock_host::RECORDED_REQS.with(|r| {
+        r.borrow()
+            .iter()
+            .filter(|q| q.url.ends_with("/likelimit"))
+            .count()
+    });
+    assert_eq!(limit_calls_after_refresh, 2);
+
+    // 5. action_send_like refreshes /likelimit
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "discover:like:photo:0".into(),
+    });
+    let _ = dispatch_event(PluginEvent::Action {
+        id: "composer:send".into(),
+    });
+    let limit_calls_after_like = mock_host::RECORDED_REQS.with(|r| {
+        r.borrow()
+            .iter()
+            .filter(|q| q.url.ends_with("/likelimit"))
+            .count()
+    });
+    assert_eq!(limit_calls_after_like, 3);
+
+    // 5. discover_profiles is capped at 12 on save_state()
+    let mut st = AppState::new_signed_out();
+    st.discover_profiles = (0..20)
+        .map(|i| PublicProfile {
+            subject_id: format!("p{i}"),
+            ..Default::default()
+        })
+        .collect();
+    st.save_state();
+    assert_eq!(st.discover_profiles.len(), 12);
 }

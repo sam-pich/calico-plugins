@@ -974,7 +974,7 @@ impl<'a> HingeClient<'a> {
             LikeTargetKind::Photo => {
                 if let Some(photo) = &draft.photo {
                     let mut p = Map::new();
-                    p.insert("url".into(), Value::String(photo.url.clone()));
+                    p.insert("url".into(), Value::String(unoptimize_hinge_photo_url(&photo.url)));
                     if !photo.content_id.is_empty() {
                         p.insert("contentId".into(), Value::String(photo.content_id.clone()));
                     }
@@ -1259,6 +1259,7 @@ impl<'a> HingeClient<'a> {
                                     peer_name = get_str_any(m, &["nickname", "name"])
                                         .unwrap_or_default();
                                     peer_photo = get_str_any(m, &["profileUrl", "profile_url"])
+                                        .map(|u| optimize_hinge_photo_url(&u))
                                         .unwrap_or_default();
                                     break;
                                 }
@@ -1999,16 +2000,51 @@ fn build_public_profile(
     }
 }
 
+const HINGE_MEDIA_UPLOAD_PREFIX: &str = "https://media.hingenexus.com/image/upload/";
+const HINGE_PHOTO_TRANSFORM: &str = "c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75";
+
+pub fn optimize_hinge_photo_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed.strip_prefix(HINGE_MEDIA_UPLOAD_PREFIX) else {
+        return url.to_string();
+    };
+    if rest.is_empty() {
+        return url.to_string();
+    }
+    let first_seg = rest.split('/').next().unwrap_or("");
+    let has_transform = first_seg.contains(',')
+        || first_seg.starts_with("c_")
+        || first_seg.starts_with("w_")
+        || first_seg.starts_with("h_")
+        || first_seg.starts_with("f_")
+        || first_seg.starts_with("q_")
+        || first_seg.starts_with("e_");
+    if has_transform {
+        return trimmed.to_string();
+    }
+    format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_PHOTO_TRANSFORM}/{rest}")
+}
+
+fn unoptimize_hinge_photo_url(url: &str) -> String {
+    let prefix = format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_PHOTO_TRANSFORM}/");
+    if let Some(rest) = url.trim().strip_prefix(&prefix) {
+        format!("{HINGE_MEDIA_UPLOAD_PREFIX}{rest}")
+    } else {
+        url.to_string()
+    }
+}
+
 fn parse_photos(content_obj: &Value, prompts: &BTreeMap<String, String>) -> Vec<PhotoAsset> {
     let mut out = Vec::new();
     let Some(arr) = get_val_any(content_obj, &["photos"]).and_then(Value::as_array) else {
         return out;
     };
     for item in arr {
-        let url = get_str_any(item, &["url"]).unwrap_or_default();
-        if url.trim().is_empty() {
+        let raw_url = get_str_any(item, &["url"]).unwrap_or_default();
+        if raw_url.trim().is_empty() {
             continue;
         }
+        let url = optimize_hinge_photo_url(&raw_url);
         let prompt_id =
             get_str_any(item, &["questionId", "question_id", "promptId", "prompt_id"])
                 .unwrap_or_default();

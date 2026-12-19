@@ -112,6 +112,8 @@ pub struct AppState {
     #[serde(skip)]
     pub session: SessionCredentials,
     #[serde(skip)]
+    loaded_session: Option<SessionCredentials>,
+    #[serde(skip)]
     pub prompt_catalog: BTreeMap<String, String>,
 }
 
@@ -159,6 +161,7 @@ impl AppState {
             last_error: String::new(),
             last_http_status: 0,
             session: SessionCredentials::default(),
+            loaded_session: None,
             prompt_catalog: BTreeMap::new(),
         }
     }
@@ -168,9 +171,11 @@ impl AppState {
             .and_then(|s| serde_json::from_str::<AppState>(&s).ok())
             .unwrap_or_else(Self::new_signed_out);
 
-        st.session = crate::kv_get(KV_SESSION_KEY)
+        let loaded_session = crate::kv_get(KV_SESSION_KEY)
             .and_then(|s| serde_json::from_str::<SessionCredentials>(&s).ok())
             .unwrap_or_default();
+        st.session = loaded_session.clone();
+        st.loaded_session = Some(loaded_session);
 
         st.absorb_config(cfg);
         st
@@ -306,6 +311,13 @@ impl AppState {
         }
     }
 
+    fn save_session_if_changed(&mut self) {
+        if self.loaded_session.as_ref() != Some(&self.session) {
+            self.save_session();
+            self.loaded_session = Some(self.session.clone());
+        }
+    }
+
     pub fn save_prompts(&self) {
         if self.prompt_catalog.is_empty() {
             return;
@@ -323,7 +335,7 @@ impl AppState {
                 *s = s.chars().take(max_chars).collect();
             }
         }
-        self.discover_profiles.truncate(30);
+        self.discover_profiles.truncate(12);
         self.standouts.truncate(20);
         self.incoming_likes.truncate(25);
         self.matches.truncate(40);
@@ -491,7 +503,7 @@ impl AppState {
                 self.status_message = "Sign in on your phone or with your mobile number.".into();
             }
         }
-        self.save_session();
+        self.save_session_if_changed();
         self.save_state();
     }
 
@@ -515,7 +527,7 @@ impl AppState {
         } else {
             self.status_message = "Sign in on your phone or with your mobile number.".into();
         }
-        self.save_session();
+        self.save_session_if_changed();
         self.save_state();
     }
 
@@ -609,7 +621,7 @@ impl AppState {
             _ => {}
         }
 
-        self.save_session();
+        self.save_session_if_changed();
         self.save_state();
     }
 
@@ -716,7 +728,7 @@ impl AppState {
             "discover:refresh" if self.is_signed_in() => {
                 self.discover_idx = 0;
                 self.card_page = 0;
-                self.load_discover(cfg, now_ms);
+                self.load_discover_inner(cfg, now_ms, true);
             }
             "discover:repeat_skipped" if self.is_signed_in() => {
                 self.action_repeat_skipped(cfg, now_ms);
@@ -986,7 +998,7 @@ impl AppState {
             }
         }
 
-        self.save_session();
+        self.save_session_if_changed();
         self.save_state();
     }
 
@@ -1081,6 +1093,10 @@ impl AppState {
     // ---------------- Live Data Loaders (Budget-Safe <= 5 calls each) ----------------
 
     pub fn load_discover(&mut self, cfg: &ApiConfig, now_ms: i64) {
+        self.load_discover_inner(cfg, now_ms, false);
+    }
+
+    fn load_discover_inner(&mut self, cfg: &ApiConfig, now_ms: i64, force_refresh_limit: bool) {
         self.ensure_prompt_catalog_loaded();
         let mut prompts_updated = false;
         {
@@ -1093,9 +1109,11 @@ impl AppState {
                     }
                 }
             }
-            if let Ok(limit) = client.fetch_like_limit() {
-                self.like_limit = limit;
-                self.like_limit_loaded = true;
+            if force_refresh_limit || !self.like_limit_loaded {
+                if let Ok(limit) = client.fetch_like_limit() {
+                    self.like_limit = limit;
+                    self.like_limit_loaded = true;
+                }
             }
             let res = client.fetch_recommendations(self.discover_filter, &self.prompt_catalog);
             self.last_http_status = client.last_status;
@@ -1307,16 +1325,25 @@ impl AppState {
         let Some(draft) = self.like_composer.clone() else {
             return;
         };
-        let res = {
+        let (res, refreshed_limit) = {
             let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
             let r = client.send_like(&draft);
-            self.last_http_status = client.last_status;
-            r
+            let send_status = client.last_status;
+            let refreshed = if r.is_ok() {
+                client.fetch_like_limit().ok()
+            } else {
+                None
+            };
+            self.last_http_status = send_status;
+            (r, refreshed)
         };
         match res {
             Ok(is_match) => {
                 self.like_composer = None;
-                if draft.use_rose {
+                if let Some(limit) = refreshed_limit {
+                    self.like_limit = limit;
+                    self.like_limit_loaded = true;
+                } else if draft.use_rose {
                     if self.like_limit.superlikes > 0 {
                         self.like_limit.superlikes -= 1;
                     }
