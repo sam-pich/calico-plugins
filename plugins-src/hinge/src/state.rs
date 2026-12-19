@@ -58,6 +58,10 @@ pub struct AppState {
     #[serde(default)]
     pub standout_idx: usize,
     #[serde(default)]
+    pub standout_detail_open: bool,
+    #[serde(default)]
+    pub standout_card_page: usize,
+    #[serde(default)]
     pub standouts_loaded: bool,
 
     // Likes You
@@ -65,6 +69,10 @@ pub struct AppState {
     pub incoming_likes: Vec<IncomingLike>,
     #[serde(default)]
     pub likes_idx: usize,
+    #[serde(default)]
+    pub likes_detail_open: bool,
+    #[serde(default)]
+    pub likes_card_page: usize,
     #[serde(default)]
     pub likes_loaded: bool,
 
@@ -140,9 +148,13 @@ impl AppState {
             discover_loaded: false,
             standouts: Vec::new(),
             standout_idx: 0,
+            standout_detail_open: false,
+            standout_card_page: 0,
             standouts_loaded: false,
             incoming_likes: Vec::new(),
             likes_idx: 0,
+            likes_detail_open: false,
+            likes_card_page: 0,
             likes_loaded: false,
             matches: Vec::new(),
             matches_page: 0,
@@ -178,7 +190,36 @@ impl AppState {
         st.loaded_session = Some(loaded_session);
 
         st.absorb_config(cfg);
+        st.normalize_cached_photo_urls();
         st
+    }
+
+    pub fn normalize_cached_photo_urls(&mut self) {
+        fn normalize_profile_photos(prof: &mut PublicProfile) {
+            for photo in &mut prof.photos {
+                let next = crate::api::optimize_hinge_photo_url(&photo.url);
+                if next != photo.url {
+                    photo.url = next;
+                }
+            }
+        }
+        for prof in &mut self.discover_profiles {
+            normalize_profile_photos(prof);
+        }
+        for prof in &mut self.standouts {
+            normalize_profile_photos(prof);
+        }
+        for like in &mut self.incoming_likes {
+            if let Some(ref mut prof) = like.profile {
+                normalize_profile_photos(prof);
+            }
+        }
+        for ch in &mut self.matches {
+            let next = crate::api::optimize_hinge_photo_url(&ch.peer_photo_url);
+            if next != ch.peer_photo_url {
+                ch.peer_photo_url = next;
+            }
+        }
     }
 
     fn ensure_prompt_catalog_loaded(&mut self) {
@@ -277,9 +318,13 @@ impl AppState {
         self.discover_loaded = false;
         self.standouts.clear();
         self.standout_idx = 0;
+        self.standout_detail_open = false;
+        self.standout_card_page = 0;
         self.standouts_loaded = false;
         self.incoming_likes.clear();
         self.likes_idx = 0;
+        self.likes_detail_open = false;
+        self.likes_card_page = 0;
         self.likes_loaded = false;
         self.matches.clear();
         self.matches_page = 0;
@@ -532,24 +577,79 @@ impl AppState {
     }
 
     pub fn handle_page_change(&mut self, page: usize, _cfg: &ApiConfig, _now_ms: i64) {
+        let mut changed = false;
         match &self.screen {
             Screen::Discover => {
                 if let Some(prof) = self.current_discover_profile() {
                     let max_p = prof.total_pages().saturating_sub(1);
-                    self.card_page = page.min(max_p);
+                    let next = page.min(max_p);
+                    if self.card_page != next {
+                        self.card_page = next;
+                        changed = true;
+                    }
+                }
+            }
+            Screen::Standouts => {
+                if self.standout_detail_open {
+                    if let Some(prof) = self.current_standout_profile() {
+                        let max_p = prof.total_pages().saturating_sub(1);
+                        let next = page.min(max_p);
+                        if self.standout_card_page != next {
+                            self.standout_card_page = next;
+                            changed = true;
+                        }
+                    }
+                } else if !self.standouts.is_empty() {
+                    let max_idx = self.standouts.len().saturating_sub(1);
+                    let next = page.min(max_idx);
+                    if self.standout_idx != next || self.standout_card_page != 0 {
+                        self.standout_idx = next;
+                        self.standout_card_page = 0;
+                        changed = true;
+                    }
+                }
+            }
+            Screen::LikesYou => {
+                if self.likes_detail_open {
+                    if let Some(prof) = self.current_incoming_like().and_then(|l| l.profile.as_ref()) {
+                        let max_p = prof.total_pages().saturating_sub(1);
+                        let next = page.min(max_p);
+                        if self.likes_card_page != next {
+                            self.likes_card_page = next;
+                            changed = true;
+                        }
+                    }
+                } else if !self.incoming_likes.is_empty() {
+                    let max_idx = self.incoming_likes.len().saturating_sub(1);
+                    let next = page.min(max_idx);
+                    if self.likes_idx != next || self.likes_card_page != 0 {
+                        self.likes_idx = next;
+                        self.likes_card_page = 0;
+                        changed = true;
+                    }
                 }
             }
             Screen::Matches => {
                 let total = self.matches_total_pages();
-                self.matches_page = page.min(total.saturating_sub(1));
+                let next = page.min(total.saturating_sub(1));
+                if self.matches_page != next {
+                    self.matches_page = next;
+                    changed = true;
+                }
             }
             Screen::Chat(_) => {
                 let total = self.chat_total_pages();
-                self.chat_page = page.min(total.saturating_sub(1));
+                let next = page.min(total.saturating_sub(1));
+                if self.chat_page != next {
+                    self.chat_page = next;
+                    changed = true;
+                }
             }
             _ => {}
         }
-        self.save_state();
+        if changed {
+            self.save_state();
+        }
     }
 
     pub fn handle_canvas_tap(&mut self, _x: u16, _y: u16, _cfg: &ApiConfig, _now_ms: i64) {
@@ -668,6 +768,10 @@ impl AppState {
             "tab:discover" if self.is_signed_in() => {
                 self.like_composer = None;
                 self.editing_field = None;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.screen = Screen::Discover;
                 if !self.discover_loaded {
                     self.load_discover(cfg, now_ms);
@@ -676,6 +780,10 @@ impl AppState {
             "tab:standouts" if self.is_signed_in() => {
                 self.like_composer = None;
                 self.editing_field = None;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.screen = Screen::Standouts;
                 if !self.standouts_loaded {
                     self.load_standouts(cfg, now_ms);
@@ -684,6 +792,10 @@ impl AppState {
             "tab:likes" if self.is_signed_in() => {
                 self.like_composer = None;
                 self.editing_field = None;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.screen = Screen::LikesYou;
                 if !self.likes_loaded {
                     self.load_incoming_likes(cfg, now_ms);
@@ -692,6 +804,10 @@ impl AppState {
             "tab:matches" if self.is_signed_in() => {
                 self.like_composer = None;
                 self.editing_field = None;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.screen = Screen::Matches;
                 if !self.matches_loaded {
                     self.load_matches(cfg, now_ms);
@@ -700,6 +816,10 @@ impl AppState {
             "tab:profile" if self.is_signed_in() => {
                 self.like_composer = None;
                 self.editing_field = None;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.screen = Screen::Profile;
                 if !self.profile_loaded {
                     self.load_self_profile(cfg, now_ms);
@@ -802,6 +922,8 @@ impl AppState {
             // -------- Standouts --------
             "standouts:refresh" if self.is_signed_in() => {
                 self.standout_idx = 0;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
                 self.load_standouts(cfg, now_ms);
             }
             "standouts:prev" if self.is_signed_in() => {
@@ -811,14 +933,39 @@ impl AppState {
                     } else {
                         self.standout_idx - 1
                     };
+                    self.standout_detail_open = false;
+                    self.standout_card_page = 0;
                 }
             }
             "standouts:next" if self.is_signed_in() => {
                 if !self.standouts.is_empty() {
                     self.standout_idx = (self.standout_idx + 1) % self.standouts.len();
+                    self.standout_detail_open = false;
+                    self.standout_card_page = 0;
                 }
             }
-            "standouts:send_rose" if self.is_signed_in() => {
+            "standouts:open_profile" if self.is_signed_in() => {
+                if !self.standouts.is_empty() {
+                    self.standout_detail_open = true;
+                    self.standout_card_page = 0;
+                }
+            }
+            "standouts:close_profile" if self.is_signed_in() => {
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
+            }
+            "standouts:page_prev" if self.is_signed_in() => {
+                self.standout_card_page = self.standout_card_page.saturating_sub(1);
+            }
+            "standouts:page_next" if self.is_signed_in() => {
+                if let Some(p) = self.current_standout_profile() {
+                    let max_p = p.total_pages().saturating_sub(1);
+                    if self.standout_card_page < max_p {
+                        self.standout_card_page += 1;
+                    }
+                }
+            }
+            "standouts:send_rose" | "standouts:rose" if self.is_signed_in() => {
                 self.open_standout_composer(true);
             }
             "standouts:like_prompt" if self.is_signed_in() => {
@@ -828,6 +975,8 @@ impl AppState {
             // -------- Likes You --------
             "likes:refresh" if self.is_signed_in() => {
                 self.likes_idx = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.load_incoming_likes(cfg, now_ms);
             }
             "likes:prev" if self.is_signed_in() => {
@@ -837,14 +986,56 @@ impl AppState {
                     } else {
                         self.likes_idx - 1
                     };
+                    self.likes_detail_open = false;
+                    self.likes_card_page = 0;
                 }
             }
             "likes:next" if self.is_signed_in() => {
                 if !self.incoming_likes.is_empty() {
                     self.likes_idx = (self.likes_idx + 1) % self.incoming_likes.len();
+                    self.likes_detail_open = false;
+                    self.likes_card_page = 0;
                 }
             }
-            "likes:skip" if self.is_signed_in() => {
+            "likes:open_profile" if self.is_signed_in() => {
+                if !self.incoming_likes.is_empty() {
+                    let idx = self.likes_idx.min(self.incoming_likes.len() - 1);
+                    if self.incoming_likes[idx].profile.is_none() {
+                        self.ensure_prompt_catalog_loaded();
+                        let subject_id = self.incoming_likes[idx].subject_id.clone();
+                        let rating_token = self.incoming_likes[idx].rating_token.clone();
+                        let origin = self.incoming_likes[idx].origin.clone();
+                        let mut client = HingeClient::new(cfg, &mut self.session, now_ms);
+                        if let Ok(Some(prof)) = client.fetch_single_public_profile(
+                            &subject_id,
+                            &rating_token,
+                            &origin,
+                            &self.prompt_catalog,
+                        ) {
+                            self.incoming_likes[idx].profile = Some(prof);
+                        }
+                        self.last_http_status = client.last_status;
+                    }
+                    self.likes_detail_open = true;
+                    self.likes_card_page = 0;
+                }
+            }
+            "likes:close_profile" if self.is_signed_in() => {
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
+            }
+            "likes:page_prev" if self.is_signed_in() => {
+                self.likes_card_page = self.likes_card_page.saturating_sub(1);
+            }
+            "likes:page_next" if self.is_signed_in() => {
+                if let Some(p) = self.current_incoming_like().and_then(|l| l.profile.as_ref()) {
+                    let max_p = p.total_pages().saturating_sub(1);
+                    if self.likes_card_page < max_p {
+                        self.likes_card_page += 1;
+                    }
+                }
+            }
+            "likes:skip" | "likes:pass" if self.is_signed_in() => {
                 self.action_respond_like(false, cfg, now_ms);
             }
             "likes:match" if self.is_signed_in() => {
@@ -980,6 +1171,33 @@ impl AppState {
                 } else if let Some(rest) = id.strip_prefix("discover:like:prompt:") {
                     if let Ok(idx) = rest.parse::<usize>() {
                         self.open_discover_prompt_composer(idx, false);
+                    }
+                } else if let Some(rest) = id.strip_prefix("standouts:page:") {
+                    if let Ok(p) = rest.parse::<usize>() {
+                        if let Some(prof) = self.current_standout_profile() {
+                            self.standout_card_page = p.min(prof.total_pages().saturating_sub(1));
+                        }
+                    }
+                } else if let Some(rest) = id.strip_prefix("standouts:like:photo:") {
+                    if let Ok(idx) = rest.parse::<usize>() {
+                        if let Some(prof) = self.current_standout_profile().cloned() {
+                            self.open_profile_photo_composer(&prof, idx, false, true);
+                        }
+                    }
+                } else if let Some(rest) = id.strip_prefix("standouts:like:prompt:") {
+                    if let Ok(idx) = rest.parse::<usize>() {
+                        if let Some(prof) = self.current_standout_profile().cloned() {
+                            self.open_profile_prompt_composer(&prof, idx, false, true);
+                        }
+                    }
+                } else if let Some(rest) = id.strip_prefix("likes:page:") {
+                    if let Ok(p) = rest.parse::<usize>() {
+                        if let Some(prof) = self
+                            .current_incoming_like()
+                            .and_then(|l| l.profile.as_ref())
+                        {
+                            self.likes_card_page = p.min(prof.total_pages().saturating_sub(1));
+                        }
                     }
                 } else if let Some(key) = id.strip_prefix("matches:open:") {
                     self.open_match_chat(key, cfg, now_ms);
@@ -1177,10 +1395,13 @@ impl AppState {
         }
     }
 
-    fn open_discover_photo_composer(&mut self, photo_idx: usize, use_rose: bool) {
-        let Some(prof) = self.current_discover_profile().cloned() else {
-            return;
-        };
+    fn open_profile_photo_composer(
+        &mut self,
+        prof: &PublicProfile,
+        photo_idx: usize,
+        use_rose: bool,
+        from_standouts: bool,
+    ) {
         let Some(photo) = prof.photos.get(photo_idx).cloned() else {
             return;
         };
@@ -1196,10 +1417,15 @@ impl AppState {
         } else {
             format!("{}'s photo", prof.display_name())
         };
+        let origin = if from_standouts && prof.origin.is_empty() {
+            "standouts".into()
+        } else {
+            prof.origin.clone()
+        };
         self.like_composer = Some(LikeDraft {
             subject_id: prof.subject_id.clone(),
             rating_token: prof.rating_token.clone(),
-            origin: prof.origin.clone(),
+            origin,
             profile_name: prof.display_name().to_string(),
             profile_age: prof.age,
             target_kind: LikeTargetKind::Photo,
@@ -1210,14 +1436,17 @@ impl AppState {
             prompt: None,
             comment: String::new(),
             use_rose,
-            from_standouts: false,
+            from_standouts,
         });
     }
 
-    fn open_discover_prompt_composer(&mut self, prompt_idx: usize, use_rose: bool) {
-        let Some(prof) = self.current_discover_profile().cloned() else {
-            return;
-        };
+    fn open_profile_prompt_composer(
+        &mut self,
+        prof: &PublicProfile,
+        prompt_idx: usize,
+        use_rose: bool,
+        from_standouts: bool,
+    ) {
         let Some(ans) = prof.answers.get(prompt_idx).cloned() else {
             return;
         };
@@ -1226,10 +1455,15 @@ impl AppState {
         } else {
             ans.question.clone()
         };
+        let origin = if from_standouts && prof.origin.is_empty() {
+            "standouts".into()
+        } else {
+            prof.origin.clone()
+        };
         self.like_composer = Some(LikeDraft {
             subject_id: prof.subject_id.clone(),
             rating_token: prof.rating_token.clone(),
-            origin: prof.origin.clone(),
+            origin,
             profile_name: prof.display_name().to_string(),
             profile_age: prof.age,
             target_kind: LikeTargetKind::Prompt,
@@ -1240,8 +1474,40 @@ impl AppState {
             prompt: Some(ans),
             comment: String::new(),
             use_rose,
-            from_standouts: false,
+            from_standouts,
         });
+    }
+
+    fn open_profile_composer_for_page(
+        &mut self,
+        prof: &PublicProfile,
+        page: usize,
+        use_rose: bool,
+        from_standouts: bool,
+    ) {
+        if prof.answers.get(page).is_some() {
+            self.open_profile_prompt_composer(prof, page, use_rose, from_standouts);
+        } else if prof.photos.get(page).is_some() {
+            self.open_profile_photo_composer(prof, page, use_rose, from_standouts);
+        } else if !prof.photos.is_empty() {
+            self.open_profile_photo_composer(prof, 0, use_rose, from_standouts);
+        } else if !prof.answers.is_empty() {
+            self.open_profile_prompt_composer(prof, 0, use_rose, from_standouts);
+        }
+    }
+
+    fn open_discover_photo_composer(&mut self, photo_idx: usize, use_rose: bool) {
+        let Some(prof) = self.current_discover_profile().cloned() else {
+            return;
+        };
+        self.open_profile_photo_composer(&prof, photo_idx, use_rose, false);
+    }
+
+    fn open_discover_prompt_composer(&mut self, prompt_idx: usize, use_rose: bool) {
+        let Some(prof) = self.current_discover_profile().cloned() else {
+            return;
+        };
+        self.open_profile_prompt_composer(&prof, prompt_idx, use_rose, false);
     }
 
     fn open_discover_composer_for_current_page(&mut self, use_rose: bool) {
@@ -1249,18 +1515,10 @@ impl AppState {
             self.status_message = "You have no roses remaining right now.".into();
             return;
         }
-        let Some(prof) = self.current_discover_profile() else {
+        let Some(prof) = self.current_discover_profile().cloned() else {
             return;
         };
-        if prof.answers.get(self.card_page).is_some() {
-            self.open_discover_prompt_composer(self.card_page, use_rose);
-        } else if prof.photos.get(self.card_page).is_some() {
-            self.open_discover_photo_composer(self.card_page, use_rose);
-        } else if !prof.photos.is_empty() {
-            self.open_discover_photo_composer(0, use_rose);
-        } else if !prof.answers.is_empty() {
-            self.open_discover_prompt_composer(0, use_rose);
-        }
+        self.open_profile_composer_for_page(&prof, self.card_page, use_rose, false);
     }
 
     fn open_standout_composer(&mut self, use_rose: bool) {
@@ -1271,6 +1529,10 @@ impl AppState {
         let Some(prof) = self.current_standout_profile().cloned() else {
             return;
         };
+        if self.standout_detail_open {
+            self.open_profile_composer_for_page(&prof, self.standout_card_page, use_rose, true);
+            return;
+        }
         if let Some(ans) = prof.answers.first().cloned() {
             let heading = if ans.question.is_empty() {
                 "Standout Prompt".into()
@@ -1357,6 +1619,8 @@ impl AppState {
                     } else {
                         self.standout_idx = 0;
                     }
+                    self.standout_detail_open = false;
+                    self.standout_card_page = 0;
                 }
                 self.remove_discover_subject(&draft.subject_id);
                 if is_match {
@@ -1394,6 +1658,8 @@ impl AppState {
             Ok(items) => {
                 self.standouts = items;
                 self.standout_idx = 0;
+                self.standout_detail_open = false;
+                self.standout_card_page = 0;
                 self.standouts_loaded = true;
                 if self.standouts.is_empty() {
                     self.status_message = "No standouts available right now.".into();
@@ -1415,6 +1681,8 @@ impl AppState {
             Ok(items) => {
                 self.incoming_likes = items;
                 self.likes_idx = 0;
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 self.likes_loaded = true;
                 if self.incoming_likes.is_empty() {
                     self.status_message = "You're all caught up on Likes You.".into();
@@ -1447,6 +1715,8 @@ impl AppState {
                 } else {
                     self.likes_idx = self.likes_idx.min(self.incoming_likes.len() - 1);
                 }
+                self.likes_detail_open = false;
+                self.likes_card_page = 0;
                 if accept {
                     self.matches_loaded = false;
                     self.load_matches(cfg, now_ms);

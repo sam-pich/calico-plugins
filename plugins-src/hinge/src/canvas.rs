@@ -40,7 +40,8 @@ pub const PAPER: u8 = 255;
 const MARGIN: i16 = 48;
 const RIGHT_EDGE: i16 = 1216;
 const CONTENT_W: u16 = 1168; // 1264 - 2*48
-const MAX_REMOTE_ASSETS: usize = 12;
+const MAX_REMOTE_ASSETS: usize = 24;
+const MAX_PREFETCH_ASSETS: usize = 20;
 
 pub fn centered_y(box_y: i16, box_h: u16, font_size: u8) -> i16 {
     box_y + (box_h as i16 / 2) - ((font_size as i16 * 72 + 50) / 100)
@@ -356,10 +357,11 @@ impl Builder {
     fn prefetch_remote(&mut self, urls: impl IntoIterator<Item = String>) {
         let mut slot = 0usize;
         for raw in urls {
-            if slot >= 3 {
+            if slot >= MAX_PREFETCH_ASSETS {
                 break;
             }
-            let trimmed = raw.trim();
+            let optimized = crate::api::optimize_hinge_photo_url(&raw);
+            let trimmed = optimized.trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -422,8 +424,9 @@ impl Builder {
             );
         }
         if let Some(u) = url {
-            if !u.trim().is_empty() {
-                self.blit_remote(key, u, x, y, size, size);
+            let optimized = crate::api::optimize_hinge_photo_url(u);
+            if !optimized.trim().is_empty() {
+                self.blit_remote(key, &optimized, x, y, size, size);
             }
         }
         self.stroke(x - 2, y - 2, size + 4, size + 4, 2, INK);
@@ -809,16 +812,6 @@ fn vec_plus(b: &mut Builder, cx: i16, cy: i16, half: i16, gray: u8) {
     b.line(cx, cy - half, cx, cy + half, 3, gray);
 }
 
-fn vec_chevron_left(b: &mut Builder, cx: i16, cy: i16, half: i16, gray: u8) {
-    b.line(cx + half / 2, cy - half, cx - half / 2, cy, 2, gray);
-    b.line(cx - half / 2, cy, cx + half / 2, cy + half, 2, gray);
-}
-
-fn vec_chevron_right(b: &mut Builder, cx: i16, cy: i16, half: i16, gray: u8) {
-    b.line(cx - half / 2, cy - half, cx + half / 2, cy, 2, gray);
-    b.line(cx + half / 2, cy, cx - half / 2, cy + half, 2, gray);
-}
-
 fn vec_qr_emblem(b: &mut Builder, x: i16, y: i16, sz: u16, gray: u8) {
     let s = sz as i16;
     let finder = (s * 34 / 100) as u16;
@@ -973,6 +966,70 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
         "Connected to Hinge"
     };
 
+    let (view_page, view_total_pages) =
+        if state.like_composer.is_some() || state.editing_field.is_some() {
+            (0, 1)
+        } else {
+            match &state.screen {
+                Screen::Discover => {
+                    if let Some(prof) = state.current_discover_profile() {
+                        let total = prof.total_pages().max(1);
+                        (state.card_page.min(total - 1), total)
+                    } else {
+                        (0, 1)
+                    }
+                }
+                Screen::Standouts => {
+                    if state.standout_detail_open {
+                        if let Some(prof) = state.current_standout_profile() {
+                            let total = prof.total_pages().max(1);
+                            (state.standout_card_page.min(total - 1), total)
+                        } else {
+                            (0, 1)
+                        }
+                    } else {
+                        let total = state.standouts.len().max(1);
+                        let pg = if state.standouts.is_empty() {
+                            0
+                        } else {
+                            state.standout_idx.min(total - 1)
+                        };
+                        (pg, total)
+                    }
+                }
+                Screen::LikesYou => {
+                    if state.likes_detail_open {
+                        if let Some(prof) = state
+                            .current_incoming_like()
+                            .and_then(|l| l.profile.as_ref())
+                        {
+                            let total = prof.total_pages().max(1);
+                            (state.likes_card_page.min(total - 1), total)
+                        } else {
+                            (0, 1)
+                        }
+                    } else {
+                        let total = state.incoming_likes.len().max(1);
+                        let pg = if state.incoming_likes.is_empty() {
+                            0
+                        } else {
+                            state.likes_idx.min(total - 1)
+                        };
+                        (pg, total)
+                    }
+                }
+                Screen::Matches => {
+                    let total = state.matches_total_pages();
+                    (state.matches_page.min(total.saturating_sub(1)), total)
+                }
+                Screen::Chat(_) => {
+                    let total = state.chat_total_pages();
+                    (state.chat_page.min(total.saturating_sub(1)), total)
+                }
+                _ => (0, 1),
+            }
+        };
+
     ScreenView {
         title: "Hinge".into(),
         subtitle: Some(sub.into()),
@@ -983,8 +1040,8 @@ pub fn render_view(state: &AppState, cfg: &ApiConfig, now_ms: i64) -> ScreenView
         canvas: Some(canvas),
         items: Vec::new(),
         actions: Vec::new(),
-        page: 0,
-        total_pages: 1,
+        page: view_page,
+        total_pages: view_total_pages,
         remote_assets,
     }
 }
@@ -1741,123 +1798,30 @@ fn draw_discover(b: &mut Builder, state: &AppState) {
 
     let total_pages = p.total_pages().max(1);
     let page = state.card_page.min(total_pages - 1);
-
-    // Profile Identity Header (y = 246..338)
-    let title = if p.age > 0 {
-        format!("{}, {}", p.display_name(), p.age)
-    } else {
-        p.display_name().to_string()
-    };
-    b.text(MARGIN, 246, 780, 54, title, "display", 42, INK, "left");
-
-    let mut sub_x = MARGIN;
-    if p.selfie_verified {
-        vec_verified(b, MARGIN + 11, 316, 11, INK, PAPER);
-        sub_x = MARGIN + 30;
-    }
-    let mut sub_parts: Vec<&str> = Vec::new();
-    if p.selfie_verified {
-        sub_parts.push("Verified");
-    }
-    if !p.location.trim().is_empty() {
-        sub_parts.push(p.location.trim());
-    }
-    if !p.dating_intention.trim().is_empty() && sub_parts.len() < 2 {
-        sub_parts.push(p.dating_intention.trim());
-    }
-    let sub_line = if sub_parts.is_empty() {
-        "Hinge Member".to_string()
-    } else {
-        sub_parts.join("  ·  ")
-    };
-    b.text(
-        sub_x,
-        304,
-        (828 - sub_x).max(200) as u16,
-        28,
-        sub_line,
-        "sans",
-        19,
-        MID,
-        "left",
+    let counter_label = format!(
+        "PROFILE {} OF {}",
+        state
+            .discover_idx
+            .min(state.discover_profiles.len().saturating_sub(1))
+            + 1,
+        state.discover_profiles.len().max(1)
     );
-
-    // Right Profile Counter + Section Page Pills (1..N)
-    b.text(
-        852,
-        248,
-        364,
-        22,
-        format!(
-            "PROFILE {} OF {}",
-            state.discover_idx.min(state.discover_profiles.len().saturating_sub(1)) + 1,
-            state.discover_profiles.len().max(1)
-        ),
-        "mono",
-        14,
-        MUTED,
-        "right",
+    draw_profile_folio_body(
+        b,
+        p,
+        page,
+        total_pages,
+        roses_left,
+        0,
+        972,
+        406,
+        &counter_label,
+        "discover:page",
+        "remote:disc",
+        Some("discover:like:photo"),
+        Some("discover:like:prompt"),
+        "Tap heart to like this prompt & write a comment",
     );
-
-    let pill_w: i16 = 52;
-    let pill_gap: i16 = 8;
-    let total_pills_w = (total_pages as i16) * pill_w + ((total_pages.saturating_sub(1)) as i16) * pill_gap;
-    let pills_x0 = RIGHT_EDGE - total_pills_w;
-    for i in 0..total_pages {
-        let px = pills_x0 + (i as i16) * (pill_w + pill_gap);
-        let active = i == page;
-        if active {
-            b.fill(px, 278, pill_w as u16, 52, INK);
-        } else {
-            b.fill(px, 278, pill_w as u16, 52, PAPER);
-            b.stroke(px, 278, pill_w as u16, 52, 1, LIGHT_RULE);
-        }
-        b.text(
-            px + 4,
-            centered_y(278, 52, 18),
-            (pill_w - 8) as u16,
-            28,
-            format!("{}", i + 1),
-            "mono",
-            18,
-            if active { PAPER } else { DARK },
-            "center",
-        );
-        b.hit(
-            format!("discover:page:{i}"),
-            px,
-            278,
-            pill_w as u16,
-            52,
-            format!("Page {}", i + 1),
-        );
-    }
-
-    b.hairline(MARGIN, 344, RIGHT_EDGE);
-
-    // Main Top Content Band (y = 360..954)
-    if let Some(photo) = p.photos.get(page) {
-        draw_discover_photo_and_side(b, p, photo, page);
-    } else {
-        draw_discover_vitals_wide(b, p, page);
-    }
-
-    // Main Bottom Content Band (y = 972..1378)
-    if let Some(ans) = p.answers.get(page) {
-        draw_prompt_card(
-            b,
-            972,
-            406,
-            ans,
-            page,
-            &format!("discover:like:prompt:{page}"),
-            "Tap heart to like this prompt & write a comment",
-        );
-    } else if let Some(extra) = p.extras.get(page.saturating_sub(p.answers.len())) {
-        draw_extra_prompt_card(b, 972, 406, extra);
-    } else {
-        draw_discover_rose_callout(b, p, state.like_limit.superlikes.max(0), 972, 406);
-    }
 
     // Discover Action Dock (y = 1404..1524, strictly above y=1548)
     b.hairline(MARGIN, 1396, RIGHT_EDGE);
@@ -1932,20 +1896,18 @@ fn draw_discover(b: &mut Builder, state: &AppState) {
     let disc_idx = state
         .discover_idx
         .min(state.discover_profiles.len().saturating_sub(1));
-    let mut prefetch_urls = Vec::with_capacity(3);
-    if let Some(next_photo) = p.photos.get(page + 1) {
-        if !next_photo.url.trim().is_empty() {
-            prefetch_urls.push(next_photo.url.clone());
+    let mut prefetch_urls = Vec::with_capacity(MAX_PREFETCH_ASSETS);
+    push_remaining_profile_photos(&mut prefetch_urls, p, page);
+    for offset in 1..=6 {
+        if let Some(next_prof) = state.discover_profiles.get(disc_idx + offset) {
+            if let Some(url) = next_prof.primary_photo_url() {
+                prefetch_urls.push(url.to_string());
+            }
         }
     }
-    if let Some(next_prof) = state.discover_profiles.get(disc_idx + 1) {
-        if let Some(url) = next_prof.primary_photo_url() {
-            prefetch_urls.push(url.to_string());
-        }
-    }
-    if let Some(after_next_prof) = state.discover_profiles.get(disc_idx + 2) {
-        if let Some(url) = after_next_prof.primary_photo_url() {
-            prefetch_urls.push(url.to_string());
+    for offset in 1..=4 {
+        if let Some(next_prof) = state.discover_profiles.get(disc_idx + offset) {
+            push_nth_photo(&mut prefetch_urls, next_prof, 1);
         }
     }
     b.prefetch_remote(prefetch_urls);
@@ -1979,16 +1941,153 @@ fn draw_discover_empty(b: &mut Builder, state: &AppState) {
     b.ink_outline_btn("discover:repeat_skipped", 644, 728, 396, 82, "Repeat Skipped Profiles", 19);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_profile_folio_body(
+    b: &mut Builder,
+    p: &PublicProfile,
+    page: usize,
+    total_pages: usize,
+    roses_left: i32,
+    top_offset: i16,
+    bottom_y: i16,
+    bottom_h: u16,
+    counter_label: &str,
+    page_action_prefix: &str,
+    photo_key_prefix: &str,
+    photo_like_prefix: Option<&str>,
+    prompt_like_prefix: Option<&str>,
+    prompt_hint: &str,
+) {
+    // Profile Identity Header (y = 246+top_offset .. 338+top_offset)
+    let hdr_y = 246 + top_offset;
+    let title = if p.age > 0 {
+        format!("{}, {}", p.display_name(), p.age)
+    } else {
+        p.display_name().to_string()
+    };
+    b.text(MARGIN, hdr_y, 780, 54, title, "display", 42, INK, "left");
+
+    let mut sub_x = MARGIN;
+    if p.selfie_verified {
+        vec_verified(b, MARGIN + 11, hdr_y + 70, 11, INK, PAPER);
+        sub_x = MARGIN + 30;
+    }
+    let mut sub_parts: Vec<&str> = Vec::new();
+    if p.selfie_verified {
+        sub_parts.push("Verified");
+    }
+    if !p.location.trim().is_empty() {
+        sub_parts.push(p.location.trim());
+    }
+    if !p.dating_intention.trim().is_empty() && sub_parts.len() < 2 {
+        sub_parts.push(p.dating_intention.trim());
+    }
+    let sub_line = if sub_parts.is_empty() {
+        "Hinge Member".to_string()
+    } else {
+        sub_parts.join("  ·  ")
+    };
+    b.text(
+        sub_x,
+        hdr_y + 58,
+        (828 - sub_x).max(200) as u16,
+        28,
+        sub_line,
+        "sans",
+        19,
+        MID,
+        "left",
+    );
+
+    // Right Profile Counter + Section Page Pills (1..N)
+    b.text(852, hdr_y + 2, 364, 22, counter_label, "mono", 14, MUTED, "right");
+
+    let pill_w: i16 = 52;
+    let pill_gap: i16 = 8;
+    let pills_y = hdr_y + 32;
+    let total_pills_w =
+        (total_pages as i16) * pill_w + ((total_pages.saturating_sub(1)) as i16) * pill_gap;
+    let pills_x0 = RIGHT_EDGE - total_pills_w;
+    for i in 0..total_pages {
+        let px = pills_x0 + (i as i16) * (pill_w + pill_gap);
+        let active = i == page;
+        if active {
+            b.fill(px, pills_y, pill_w as u16, 52, INK);
+        } else {
+            b.fill(px, pills_y, pill_w as u16, 52, PAPER);
+            b.stroke(px, pills_y, pill_w as u16, 52, 1, LIGHT_RULE);
+        }
+        b.text(
+            px + 4,
+            centered_y(pills_y, 52, 18),
+            (pill_w - 8) as u16,
+            28,
+            format!("{}", i + 1),
+            "mono",
+            18,
+            if active { PAPER } else { DARK },
+            "center",
+        );
+        b.hit(
+            format!("{page_action_prefix}:{i}"),
+            px,
+            pills_y,
+            pill_w as u16,
+            52,
+            format!("Page {}", i + 1),
+        );
+    }
+
+    b.hairline(MARGIN, hdr_y + 98, RIGHT_EDGE);
+
+    // Main Top Content Band
+    if let Some(photo) = p.photos.get(page) {
+        let photo_like_id = photo_like_prefix.map(|prefix| format!("{prefix}:{page}"));
+        draw_discover_photo_and_side(
+            b,
+            p,
+            photo,
+            page,
+            364 + top_offset,
+            photo_key_prefix,
+            photo_like_id.as_deref(),
+        );
+    } else {
+        draw_discover_vitals_wide(b, p, page, 366 + top_offset);
+    }
+
+    // Main Bottom Content Band
+    if let Some(ans) = p.answers.get(page) {
+        let prompt_like_id = prompt_like_prefix.map(|prefix| format!("{prefix}:{page}"));
+        draw_prompt_card(
+            b,
+            bottom_y,
+            bottom_h,
+            ans,
+            page,
+            prompt_like_id.as_deref(),
+            prompt_hint,
+        );
+    } else if let Some(extra) = p.extras.get(page.saturating_sub(p.answers.len())) {
+        draw_extra_prompt_card(b, bottom_y, bottom_h, extra);
+    } else {
+        draw_discover_rose_callout(b, p, roses_left, bottom_y, bottom_h);
+    }
+}
+
 fn draw_discover_photo_and_side(
     b: &mut Builder,
     p: &PublicProfile,
     photo: &PhotoAsset,
     page: usize,
+    top_y: i16,
+    key_prefix: &str,
+    photo_like_action_id: Option<&str>,
 ) {
-    let key = format!("remote:disc_{page}");
-    b.remote_photo(&key, Some(&photo.url), 50, 364, 520, "Loading Hinge photo...");
+    let key = format!("{key_prefix}_{page}");
+    b.remote_photo(&key, Some(&photo.url), 50, top_y, 520, "Loading Hinge photo...");
 
-    // Caption + Heart button directly below 520x520 photo (y = 894..952)
+    // Caption + optional Heart button directly below 520x520 photo
     let caption = if !photo.prompt_text.trim().is_empty() {
         photo.prompt_text.trim().to_string()
     } else if !photo.caption.trim().is_empty() {
@@ -1998,24 +2097,21 @@ fn draw_discover_photo_and_side(
     } else {
         format!("Photo {} of {}", page + 1, p.photos.len().max(1))
     };
-    b.text_wrap(MARGIN, 898, 450, 52, caption, "serif", 18, DARK, "left", 2);
-    b.heart_circle_btn(
-        &format!("discover:like:photo:{page}"),
-        508,
-        894,
-        64,
-        58,
-        "Like this photo",
-    );
+    if let Some(like_id) = photo_like_action_id {
+        b.text_wrap(MARGIN, top_y + 534, 450, 52, caption, "serif", 18, DARK, "left", 2);
+        b.heart_circle_btn(like_id, 508, top_y + 530, 64, 58, "Like this photo");
+    } else {
+        b.text_wrap(MARGIN, top_y + 534, 522, 52, caption, "serif", 18, DARK, "left", 2);
+    }
 
-    // Right Editorial Column (x = 604..1216, y = 364..950)
+    // Right Editorial Column (x = 604..1216)
     if page == 0 {
-        draw_vitals_column(b, p, 604, 364, 612);
+        draw_vitals_column(b, p, 604, top_y, 612);
     } else {
         // On secondary pages, display photo prompt/caption details + extended vitals or extras
         b.text(
             604,
-            366,
+            top_y + 2,
             400,
             24,
             format!("PHOTO {} DETAILS", page + 1),
@@ -2024,9 +2120,10 @@ fn draw_discover_photo_and_side(
             MUTED,
             "left",
         );
-        b.hairline(604, 396, RIGHT_EDGE);
+        b.hairline(604, top_y + 32, RIGHT_EDGE);
 
-        let mut cy: i16 = 414;
+        let mut cy: i16 = top_y + 50;
+        let max_cy = top_y + 524;
         if !photo.prompt_text.trim().is_empty() {
             b.text(604, cy, 612, 22, "PHOTO PROMPT", "mono", 13, MUTED, "left");
             b.text_wrap(
@@ -2071,7 +2168,7 @@ fn draw_discover_photo_and_side(
         // Fill remaining right column with extended vitals not yet highlighted
         let extra_vitals = collect_extended_vitals(p);
         for (lbl, val) in extra_vitals {
-            if cy + 56 > 888 {
+            if cy + 56 > max_cy {
                 break;
             }
             b.text(604, cy + 6, 168, 22, lbl, "mono", 13, MUTED, "left");
@@ -2158,13 +2255,13 @@ fn draw_vitals_column(b: &mut Builder, p: &PublicProfile, x: i16, y: i16, w: u16
     }
 }
 
-fn draw_discover_vitals_wide(b: &mut Builder, p: &PublicProfile, page: usize) {
+fn draw_discover_vitals_wide(b: &mut Builder, p: &PublicProfile, page: usize, top_y: i16) {
     // Full-width vitals & extras folio when a profile has more prompts/extras than photos
-    b.fill(MARGIN, 366, CONTENT_W, 560, PAPER);
-    b.stroke(MARGIN, 366, CONTENT_W, 560, 1, LIGHT_RULE);
+    b.fill(MARGIN, top_y, CONTENT_W, 560, PAPER);
+    b.stroke(MARGIN, top_y, CONTENT_W, 560, 1, LIGHT_RULE);
     b.text(
         MARGIN + 32,
-        396,
+        top_y + 30,
         600,
         24,
         format!("PROFILE FOLIO  ·  PAGE {}", page + 1),
@@ -2173,7 +2270,7 @@ fn draw_discover_vitals_wide(b: &mut Builder, p: &PublicProfile, page: usize) {
         MUTED,
         "left",
     );
-    b.hairline(MARGIN + 32, 430, RIGHT_EDGE - 32);
+    b.hairline(MARGIN + 32, top_y + 64, RIGHT_EDGE - 32);
 
     let all_vitals = collect_all_vitals(p);
     let col_w: u16 = 524;
@@ -2181,7 +2278,7 @@ fn draw_discover_vitals_wide(b: &mut Builder, p: &PublicProfile, page: usize) {
         let col = (i % 2) as i16;
         let row = (i / 2) as i16;
         let cx = MARGIN + 32 + col * 560;
-        let cy = 454 + row * 110;
+        let cy = top_y + 88 + row * 110;
         b.text(cx, cy, col_w, 22, lbl, "mono", 13, MUTED, "left");
         b.text_wrap(cx, cy + 28, col_w, 60, val, "serif", 22, INK, "left", 2);
         b.hairline(cx, cy + 96, cx + col_w as i16);
@@ -2194,7 +2291,7 @@ fn draw_prompt_card(
     h: u16,
     ans: &PromptAnswer,
     idx: usize,
-    like_action_id: &str,
+    like_action_id: Option<&str>,
     hint: &str,
 ) {
     b.fill(MARGIN, y, CONTENT_W, h, PARCHMENT);
@@ -2214,10 +2311,12 @@ fn draw_prompt_card(
     } else {
         ans.answer.trim().to_string()
     };
+    let ans_w: u16 = if like_action_id.is_some() { 960 } else { 1072 };
+    let hint_w: u16 = if like_action_id.is_some() { 820 } else { 1072 };
     b.text_wrap(
         96,
         y + 98,
-        960,
+        ans_w,
         h.saturating_sub(194),
         answer_txt,
         "display",
@@ -2230,7 +2329,7 @@ fn draw_prompt_card(
     b.text(
         96,
         y + h as i16 - 58,
-        820,
+        hint_w,
         28,
         hint,
         "sans",
@@ -2238,14 +2337,16 @@ fn draw_prompt_card(
         MUTED,
         "left",
     );
-    b.heart_circle_btn(
-        like_action_id,
-        1088,
-        y + h as i16 - 108,
-        88,
-        88,
-        "Like prompt",
-    );
+    if let Some(id) = like_action_id {
+        b.heart_circle_btn(
+            id,
+            1088,
+            y + h as i16 - 108,
+            88,
+            88,
+            "Like prompt",
+        );
+    }
 }
 
 fn draw_extra_prompt_card(b: &mut Builder, y: i16, h: u16, extra: &VideoOrVoicePrompt) {
@@ -2278,13 +2379,14 @@ fn draw_extra_prompt_card(b: &mut Builder, y: i16, h: u16, extra: &VideoOrVoiceP
     b.text_wrap(84, y + 78, 1096, 62, q, "display", 26, INK, "left", 2);
 
     if extra.is_poll && !extra.poll_options.is_empty() {
+        let (opt_pitch, opt_h): (i16, u16) = if h < 380 { (62, 52) } else { (74, 60) };
         for (i, opt) in extra.poll_options.iter().take(3).enumerate() {
-            let oy = y + 156 + (i as i16) * 74;
-            b.fill(84, oy, 1096, 60, PARCHMENT);
-            b.fill(84, oy, 4, 60, INK);
+            let oy = y + 156 + (i as i16) * opt_pitch;
+            b.fill(84, oy, 1096, opt_h, PARCHMENT);
+            b.fill(84, oy, 4, opt_h, INK);
             b.text(
                 108,
-                centered_y(oy, 60, 20),
+                centered_y(oy, opt_h, 20),
                 1048,
                 30,
                 opt,
@@ -2301,7 +2403,18 @@ fn draw_extra_prompt_card(b: &mut Builder, y: i16, h: u16, extra: &VideoOrVoiceP
         } else {
             "Audio and video prompts are summarized here for quiet E-Ink reading.".to_string()
         };
-        b.text_wrap(84, y + 248, 1096, 130, transcript, "serif", 22, DARK, "left", 4);
+        b.text_wrap(
+            84,
+            y + 248,
+            1096,
+            h.saturating_sub(268),
+            transcript,
+            "serif",
+            22,
+            DARK,
+            "left",
+            4,
+        );
     }
 }
 
@@ -2316,10 +2429,11 @@ fn draw_discover_rose_callout(
     b.fill(MARGIN, y, 6, h, INK);
     b.stroke(MARGIN, y, CONTENT_W, h, 1, LIGHT_RULE);
 
+    let shift: i16 = if h < 380 { -20 } else { 0 };
     vec_rose(b, 96, y + (h as i16) / 2 - 44, 88, INK, PARCHMENT);
     b.text(
         216,
-        y + 116,
+        y + 116 + shift,
         920,
         24,
         "MAKE A LASTING IMPRESSION",
@@ -2330,7 +2444,7 @@ fn draw_discover_rose_callout(
     );
     b.text(
         216,
-        y + 150,
+        y + 150 + shift,
         920,
         46,
         format!("Stand out to {}", p.display_name()),
@@ -2341,7 +2455,7 @@ fn draw_discover_rose_callout(
     );
     b.text_wrap(
         216,
-        y + 208,
+        y + 208 + shift,
         920,
         66,
         format!(
@@ -2600,6 +2714,15 @@ fn draw_like_composer(b: &mut Builder, state: &AppState, draft: &LikeDraft) {
 // ---------------- Screen 2: Standouts ----------------
 
 fn draw_standouts(b: &mut Builder, state: &AppState) {
+    let roses_left = state.like_limit.superlikes.max(0);
+
+    if state.standout_detail_open {
+        if let Some(p) = state.current_standout_profile() {
+            draw_standout_detail(b, state, p, roses_left);
+            return;
+        }
+    }
+
     // Header (y = 176..264)
     b.text(MARGIN, 176, 520, 52, "Standouts", "display", 40, INK, "left");
     b.text(
@@ -2614,7 +2737,6 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
         "left",
     );
 
-    let roses_left = state.like_limit.superlikes.max(0);
     b.fill(952, 186, 264, 56, PARCHMENT);
     b.stroke(952, 186, 264, 56, 1, INK);
     vec_rose(b, 976, 200, 28, INK, PARCHMENT);
@@ -2669,7 +2791,7 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
 
     let idx = state.standout_idx.min(state.standouts.len().saturating_sub(1));
 
-    // Top Portrait + Identity Row (y = 302..826)
+    // Top Portrait + Identity Row (y = 304..824) — tapping portrait, header, or button opens full profile
     b.remote_photo(
         "remote:standout_photo",
         p.primary_photo_url(),
@@ -2678,6 +2800,7 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
         520,
         "Loading Standout portrait...",
     );
+    b.hit("standouts:open_profile", 50, 304, 520, 520, "View full profile");
 
     b.fill(604, 304, 192, 34, INK);
     b.text(
@@ -2708,11 +2831,11 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
     } else {
         p.display_name().to_string()
     };
-    b.text(604, 358, 612, 54, title, "display", 42, INK, "left");
+    b.text(604, 354, 612, 54, title, "display", 42, INK, "left");
 
     let mut lx = 604;
     if p.selfie_verified {
-        vec_verified(b, 615, 434, 11, INK, PAPER);
+        vec_verified(b, 615, 430, 11, INK, PAPER);
         lx = 636;
     }
     let loc = if p.location.trim().is_empty() {
@@ -2720,86 +2843,269 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
     } else {
         p.location.trim()
     };
-    b.text(lx, 422, (RIGHT_EDGE - lx) as u16, 28, loc, "sans", 20, MID, "left");
-    b.hairline(604, 466, RIGHT_EDGE);
+    b.text(lx, 418, (RIGHT_EDGE - lx) as u16, 28, loc, "sans", 20, MID, "left");
+    b.hairline(604, 458, RIGHT_EDGE);
 
+    let has_reason = !p.standout_reason.trim().is_empty();
+    let vitals_limit = if has_reason { 3 } else { 4 };
     let vitals = collect_primary_vitals(p);
-    let mut ry: i16 = 486;
-    for (lbl, val) in vitals.into_iter().take(4) {
+    let mut ry: i16 = 474;
+    for (lbl, val) in vitals.into_iter().take(vitals_limit) {
         b.text(604, ry + 6, 164, 22, lbl, "mono", 13, MUTED, "left");
         b.text(776, ry, 440, 32, val, "sans", 20, INK, "left");
-        ry += 58;
+        ry += 56;
         b.hairline(604, ry - 8, RIGHT_EDGE);
     }
 
-    if !p.standout_reason.trim().is_empty() {
-        b.fill(604, 732, 612, 92, PARCHMENT);
-        b.fill(604, 732, 4, 92, INK);
+    if has_reason {
+        b.fill(604, 648, 612, 72, PARCHMENT);
+        b.fill(604, 648, 4, 72, INK);
         b.text_wrap(
             628,
-            752,
+            660,
             568,
-            56,
+            50,
             &p.standout_reason,
             "serif",
-            20,
+            19,
             DARK,
             "left",
             2,
         );
     }
+    b.hit("standouts:open_profile", 604, 304, 612, 424, "View full profile");
 
-    // Highlighted Signature Prompt (y = 858..1310)
+    // High-contrast E-Ink CTA button to open full Standout profile
+    b.ink_outline_btn(
+        "standouts:open_profile",
+        604,
+        742,
+        612,
+        80,
+        "View Full Profile  →",
+        20,
+    );
+
+    // Clear metadata hint line above signature prompt (y = 836..864)
+    let meta = format!(
+        "{}  ·  {}  ·  Swipe profiles or tap to open",
+        plural_usize(p.photos.len(), "photo", "photos"),
+        plural_usize(p.answers.len(), "prompt", "prompts")
+    );
+    b.text(50, 838, 1166, 26, meta, "mono", 14, MUTED, "left");
+
+    // Highlighted Signature Prompt (y = 876..1320)
     if let Some(ans) = p.answers.first() {
         draw_prompt_card(
             b,
-            858,
-            452,
+            876,
+            444,
             ans,
             0,
-            "standouts:like_prompt",
+            Some("standouts:like_prompt"),
             "Tap heart to like this prompt, or send a Rose below",
         );
     } else {
-        draw_discover_rose_callout(b, p, roses_left, 858, 452);
+        draw_discover_rose_callout(b, p, roses_left, 876, 444);
     }
 
     // Action Bar (y = 1376..1472)
     b.hairline(MARGIN, 1344, RIGHT_EDGE);
-    b.quiet_btn("standouts:prev", MARGIN, 1376, 230, 96, "← Previous", 19);
+    b.quiet_btn("standouts:prev", MARGIN, 1376, 230, 96, "← Prev", 19);
 
     b.fill(302, 1376, 660, 96, INK);
-    vec_rose(b, 474, 1408, 32, PAPER, INK);
+    vec_rose(b, 530, 1408, 32, PAPER, INK);
     b.text(
-        520,
+        576,
         centered_y(1376, 96, 21),
-        340,
+        240,
         32,
-        "Send Rose with Note",
+        "Send Rose",
         "sans",
         21,
         PAPER,
         "left",
     );
-    b.hit("standouts:send_rose", 302, 1376, 660, 96, "Send Rose with Note");
+    b.hit("standouts:rose", 302, 1376, 660, 96, "Send Rose");
 
     b.quiet_btn("standouts:next", 986, 1376, 230, 96, "Next →", 19);
 
-    let mut prefetch_urls = Vec::with_capacity(3);
-    if state.standouts.len() > 1 {
-        let next_idx = (idx + 1) % state.standouts.len();
-        if let Some(url) = state.standouts.get(next_idx).and_then(|pr| pr.primary_photo_url()) {
-            prefetch_urls.push(url.to_string());
-        }
-    }
-    if let Some(second_photo) = p
+    let mut prefetch_urls = Vec::with_capacity(MAX_PREFETCH_ASSETS);
+    for u in p
         .photos
         .iter()
         .map(|ph| ph.url.trim())
         .filter(|u| !u.is_empty())
-        .nth(1)
+        .skip(1)
     {
-        prefetch_urls.push(second_photo.to_string());
+        prefetch_urls.push(u.to_string());
+    }
+    if state.standouts.len() > 1 {
+        for offset in 1..state.standouts.len() {
+            let other_idx = (idx + offset) % state.standouts.len();
+            if let Some(url) = state
+                .standouts
+                .get(other_idx)
+                .and_then(|pr| pr.primary_photo_url())
+            {
+                prefetch_urls.push(url.to_string());
+            }
+        }
+        for offset in 1..state.standouts.len() {
+            let other_idx = (idx + offset) % state.standouts.len();
+            if let Some(other) = state.standouts.get(other_idx) {
+                push_nth_photo(&mut prefetch_urls, other, 1);
+            }
+        }
+    }
+    b.prefetch_remote(prefetch_urls);
+}
+
+fn draw_standout_detail(b: &mut Builder, state: &AppState, p: &PublicProfile, roses_left: i32) {
+    let idx = state.standout_idx.min(state.standouts.len().saturating_sub(1));
+    let total_pages = p.total_pages().max(1);
+    let page = state.standout_card_page.min(total_pages - 1);
+
+    // Top Standouts Detail Sub-Bar (y = 176..224)
+    b.quiet_btn("standouts:close_profile", MARGIN, 176, 200, 48, "← Standouts", 17);
+
+    b.fill(268, 176, 236, 48, INK);
+    b.text(
+        276,
+        centered_y(176, 48, 13),
+        220,
+        22,
+        format!("STANDOUT {} OF {}", idx + 1, state.standouts.len().max(1)),
+        "mono",
+        13,
+        PAPER,
+        "center",
+    );
+
+    b.fill(520, 176, 240, 48, PARCHMENT);
+    vec_rose(b, 538, 188, 24, INK, PARCHMENT);
+    b.text(
+        572,
+        centered_y(176, 48, 15),
+        172,
+        24,
+        format!("{} Left", plural_i32(roses_left, "Rose", "Roses")),
+        "mono",
+        15,
+        INK,
+        "left",
+    );
+
+    let page_badge = if page < p.photos.len() {
+        format!("Photo {} / {}", page + 1, total_pages)
+    } else {
+        format!("Page {} / {}", page + 1, total_pages)
+    };
+    b.fill(920, 176, 296, 48, PAPER);
+    b.stroke(920, 176, 296, 48, 1, LIGHT_RULE);
+    b.text(
+        928,
+        centered_y(176, 48, 16),
+        280,
+        24,
+        &page_badge,
+        "mono",
+        16,
+        INK,
+        "center",
+    );
+    b.hairline(MARGIN, 236, RIGHT_EDGE);
+
+    draw_profile_folio_body(
+        b,
+        p,
+        page,
+        total_pages,
+        roses_left,
+        0,
+        972,
+        406,
+        &page_badge,
+        "standouts:page",
+        "remote:standout",
+        Some("standouts:like:photo"),
+        Some("standouts:like:prompt"),
+        "Tap heart to like this prompt, or Send Rose below",
+    );
+
+    // Bottom Action Dock (y = 1416..1512)
+    b.hairline(MARGIN, 1396, RIGHT_EDGE);
+    let dock_y: i16 = 1416;
+    let dock_h: u16 = 96;
+
+    b.fill(MARGIN, dock_y, 360, dock_h, INK);
+    vec_rose(b, MARGIN + 68, dock_y + 32, 32, PAPER, INK);
+    b.text(
+        MARGIN + 112,
+        centered_y(dock_y, dock_h, 20),
+        220,
+        30,
+        format!("Send Rose ({roses_left})"),
+        "sans",
+        20,
+        PAPER,
+        "left",
+    );
+    b.hit("standouts:rose", MARGIN, dock_y, 360, dock_h, "Send Rose");
+
+    if page > 0 {
+        b.quiet_btn("standouts:page_prev", 436, dock_y, 276, dock_h, "← Prev", 19);
+    } else {
+        b.fill(436, dock_y, 276, dock_h, PARCHMENT);
+        b.text(
+            446,
+            centered_y(dock_y, dock_h, 19),
+            256,
+            30,
+            "← Prev",
+            "sans",
+            19,
+            SUBTLE,
+            "center",
+        );
+    }
+
+    if page + 1 < total_pages {
+        let next_lbl = format!("Next ({}/{}) →", page + 2, total_pages);
+        b.pill_btn("standouts:page_next", 732, dock_y, 484, dock_h, &next_lbl, true, 20);
+    } else if total_pages > 1 {
+        b.ink_outline_btn("standouts:page:0", 732, dock_y, 484, dock_h, "← Back to Page 1", 20);
+    } else {
+        b.ink_outline_btn(
+            "standouts:close_profile",
+            732,
+            dock_y,
+            484,
+            dock_h,
+            "← Back to Standouts",
+            20,
+        );
+    }
+
+    let mut prefetch_urls = Vec::with_capacity(MAX_PREFETCH_ASSETS);
+    push_remaining_profile_photos(&mut prefetch_urls, p, page);
+    if state.standouts.len() > 1 {
+        for offset in 1..state.standouts.len() {
+            let other_idx = (idx + offset) % state.standouts.len();
+            if let Some(url) = state
+                .standouts
+                .get(other_idx)
+                .and_then(|pr| pr.primary_photo_url())
+            {
+                prefetch_urls.push(url.to_string());
+            }
+        }
+        for offset in 1..state.standouts.len() {
+            let other_idx = (idx + offset) % state.standouts.len();
+            if let Some(other) = state.standouts.get(other_idx) {
+                push_nth_photo(&mut prefetch_urls, other, 1);
+            }
+        }
     }
     b.prefetch_remote(prefetch_urls);
 }
@@ -2807,6 +3113,13 @@ fn draw_standouts(b: &mut Builder, state: &AppState) {
 // ---------------- Screen 3: Likes You ----------------
 
 fn draw_likes_you(b: &mut Builder, state: &AppState) {
+    if state.likes_detail_open {
+        if let Some(like) = state.current_incoming_like() {
+            draw_likes_detail(b, state, like);
+            return;
+        }
+    }
+
     // Header (y = 176..264)
     b.text(MARGIN, 176, 480, 52, "Likes You", "display", 40, INK, "left");
     b.text(
@@ -2821,29 +3134,19 @@ fn draw_likes_you(b: &mut Builder, state: &AppState) {
         "left",
     );
 
-    if state.incoming_likes.len() > 1 {
+    if !state.incoming_likes.is_empty() {
         let idx = state.likes_idx.min(state.incoming_likes.len().saturating_sub(1));
-        b.fill(936, 192, 68, 56, PAPER);
-        b.stroke(936, 192, 68, 56, 1, LIGHT_RULE);
-        vec_chevron_left(b, 970, 220, 10, DARK);
-        b.hit("likes:prev", 936, 192, 68, 56, "Previous like");
-
         b.text(
-            1010,
-            centered_y(192, 56, 18),
-            132,
+            960,
+            200,
+            256,
             28,
-            format!("{} / {}", idx + 1, state.incoming_likes.len()),
+            format!("{} OF {}", idx + 1, state.incoming_likes.len()),
             "mono",
-            18,
-            INK,
-            "center",
+            16,
+            MUTED,
+            "right",
         );
-
-        b.fill(1148, 192, 68, 56, PAPER);
-        b.stroke(1148, 192, 68, 56, 1, LIGHT_RULE);
-        vec_chevron_right(b, 1182, 220, 10, DARK);
-        b.hit("likes:next", 1148, 192, 68, 56, "Next like");
     }
 
     b.hairline(MARGIN, 276, RIGHT_EDGE);
@@ -2885,40 +3188,79 @@ fn draw_likes_you(b: &mut Builder, state: &AppState) {
         return;
     };
 
-    draw_incoming_like_detail(b, like);
+    let has_multiple = state.incoming_likes.len() > 1;
+    draw_incoming_like_deck_card(b, like, has_multiple);
+    prefetch_likes_assets(b, state, like, None);
+}
 
+fn prefetch_likes_assets(
+    b: &mut Builder,
+    state: &AppState,
+    like: &IncomingLike,
+    active_detail_page: Option<usize>,
+) {
     let cur_idx = state
         .likes_idx
         .min(state.incoming_likes.len().saturating_sub(1));
-    let mut prefetch_urls = Vec::with_capacity(3);
-    if state.incoming_likes.len() > 1 {
-        let next_idx = (cur_idx + 1) % state.incoming_likes.len();
-        if let Some(url) = state
-            .incoming_likes
-            .get(next_idx)
-            .and_then(|l| l.profile.as_ref())
-            .and_then(|pr| pr.primary_photo_url())
-        {
-            prefetch_urls.push(url.to_string());
-        }
-    }
-    if let Some(second_photo) = like
-        .profile
-        .as_ref()
-        .and_then(|pr| {
-            pr.photos
+    let mut prefetch_urls = Vec::with_capacity(MAX_PREFETCH_ASSETS);
+    if let Some(ref prof) = like.profile {
+        if let Some(pg) = active_detail_page {
+            push_remaining_profile_photos(&mut prefetch_urls, prof, pg);
+        } else {
+            for u in prof
+                .photos
                 .iter()
                 .map(|ph| ph.url.trim())
                 .filter(|u| !u.is_empty())
-                .nth(1)
-        })
-    {
-        prefetch_urls.push(second_photo.to_string());
+                .skip(1)
+            {
+                prefetch_urls.push(u.to_string());
+            }
+        }
+    }
+    if state.incoming_likes.len() > 1 {
+        for offset in 1..state.incoming_likes.len() {
+            let next_idx = (cur_idx + offset) % state.incoming_likes.len();
+            if let Some(url) = state
+                .incoming_likes
+                .get(next_idx)
+                .and_then(|l| l.profile.as_ref())
+                .and_then(|pr| pr.primary_photo_url())
+            {
+                prefetch_urls.push(url.to_string());
+            }
+        }
+        for offset in 1..state.incoming_likes.len() {
+            let next_idx = (cur_idx + offset) % state.incoming_likes.len();
+            if let Some(prof) = state
+                .incoming_likes
+                .get(next_idx)
+                .and_then(|l| l.profile.as_ref())
+            {
+                push_nth_photo(&mut prefetch_urls, prof, 1);
+            }
+        }
     }
     b.prefetch_remote(prefetch_urls);
 }
 
-fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
+fn format_liked_label(like: &IncomingLike) -> String {
+    let raw_lbl = like.liked_item_label.trim();
+    if raw_lbl.is_empty() {
+        "LIKED YOUR PROFILE".to_string()
+    } else if raw_lbl.to_ascii_lowercase().starts_with("liked your") {
+        raw_lbl.to_uppercase()
+    } else if raw_lbl.eq_ignore_ascii_case("photo")
+        || raw_lbl.eq_ignore_ascii_case("profile")
+        || raw_lbl.eq_ignore_ascii_case("voice prompt")
+    {
+        format!("LIKED YOUR {}", raw_lbl.to_uppercase())
+    } else {
+        format!("LIKED YOUR PROMPT  ·  {}", raw_lbl.to_uppercase())
+    }
+}
+
+fn draw_incoming_like_deck_card(b: &mut Builder, like: &IncomingLike, has_multiple: bool) {
     let photo_url = like.profile.as_ref().and_then(|p| p.primary_photo_url());
     b.remote_photo(
         "remote:like_photo",
@@ -2928,8 +3270,9 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
         520,
         "Loading admirer photo...",
     );
+    b.hit("likes:open_profile", 50, 304, 520, 520, "View full profile");
 
-    // Right Column Identity & Vitals (x = 604..1216, y = 304..826)
+    // Right Column Identity & Vitals (x = 604..1216, y = 304..728) — taps open full profile
     if like.is_rose {
         b.fill(604, 304, 240, 36, INK);
         vec_rose(b, 616, 310, 22, PAPER, INK);
@@ -2973,16 +3316,16 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
     } else {
         name.clone()
     };
-    b.text(604, 360, 612, 54, heading, "display", 42, INK, "left");
+    b.text(604, 354, 612, 54, heading, "display", 42, INK, "left");
 
     let mut lx = 604;
     if verified {
-        vec_verified(b, 615, 434, 11, INK, PAPER);
+        vec_verified(b, 615, 430, 11, INK, PAPER);
         lx = 636;
     }
     b.text(
         lx,
-        422,
+        418,
         (RIGHT_EDGE - lx) as u16,
         28,
         if loc.trim().is_empty() { "Likes your profile" } else { loc.trim() },
@@ -2991,50 +3334,74 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
         MID,
         "left",
     );
-    b.hairline(604, 468, RIGHT_EDGE);
+    b.hairline(604, 458, RIGHT_EDGE);
 
     if let Some(p) = &like.profile {
-        let mut ry: i16 = 488;
-        for (lbl, val) in collect_primary_vitals(p).into_iter().take(5) {
+        let mut ry: i16 = 474;
+        for (lbl, val) in collect_primary_vitals(p).into_iter().take(4) {
             b.text(604, ry + 6, 164, 22, lbl, "mono", 13, MUTED, "left");
             b.text(776, ry, 440, 32, val, "sans", 20, INK, "left");
-            ry += 62;
+            ry += 56;
             b.hairline(604, ry - 8, RIGHT_EDGE);
         }
-    }
-
-    // What They Liked Card (y = 856..1072)
-    b.fill(MARGIN, 856, CONTENT_W, 216, PAPER);
-    b.fill(MARGIN, 856, 4, 216, MID);
-    b.stroke(MARGIN, 856, CONTENT_W, 216, 1, LIGHT_RULE);
-    let raw_lbl = like.liked_item_label.trim();
-    let liked_lbl = if raw_lbl.is_empty() {
-        "LIKED YOUR PROFILE".to_string()
-    } else if raw_lbl.to_ascii_lowercase().starts_with("liked your") {
-        raw_lbl.to_uppercase()
-    } else if raw_lbl.eq_ignore_ascii_case("photo")
-        || raw_lbl.eq_ignore_ascii_case("profile")
-        || raw_lbl.eq_ignore_ascii_case("voice prompt")
-    {
-        format!("LIKED YOUR {}", raw_lbl.to_uppercase())
     } else {
-        format!("LIKED YOUR PROMPT  ·  {}", raw_lbl.to_uppercase())
+        b.text_wrap(
+            604,
+            492,
+            612,
+            80,
+            "Tap View Full Profile below to load their photos and prompts from Hinge.",
+            "serif",
+            21,
+            MUTED,
+            "left",
+            2,
+        );
+    }
+    b.hit("likes:open_profile", 604, 304, 612, 424, "View full profile");
+
+    // High-contrast E-Ink CTA button to open full admirer profile
+    b.ink_outline_btn(
+        "likes:open_profile",
+        604,
+        742,
+        612,
+        80,
+        "View Full Profile  →",
+        20,
+    );
+
+    // Clear metadata line (y = 838..864)
+    let meta = match &like.profile {
+        Some(p) => format!(
+            "{}  ·  {}  ·  Swipe likes or tap to open",
+            plural_usize(p.photos.len(), "photo", "photos"),
+            plural_usize(p.answers.len(), "prompt", "prompts")
+        ),
+        None => "Swipe likes or tap to open full profile".to_string(),
     };
-    b.text(84, 882, 1096, 24, liked_lbl, "mono", 14, MUTED, "left");
+    b.text(50, 838, 1166, 26, meta, "mono", 14, MUTED, "left");
+
+    // What They Liked Card (y = 876..1064)
+    b.fill(MARGIN, 876, CONTENT_W, 188, PAPER);
+    b.fill(MARGIN, 876, 4, 188, MID);
+    b.stroke(MARGIN, 876, CONTENT_W, 188, 1, LIGHT_RULE);
+    let liked_lbl = format_liked_label(like);
+    b.text(84, 898, 1096, 24, liked_lbl, "mono", 14, MUTED, "left");
     let liked_ex = if like.liked_item_excerpt.trim().is_empty() {
         "Your photo or prompt caught their attention.".to_string()
     } else {
         like.liked_item_excerpt.trim().to_string()
     };
-    b.text_wrap(84, 918, 1096, 132, liked_ex, "serif", 26, DARK, "left", 3);
+    b.text_wrap(84, 932, 1096, 112, liked_ex, "serif", 25, DARK, "left", 3);
 
-    // Their Comment Card (y = 1096..1316)
-    b.fill(MARGIN, 1096, CONTENT_W, 220, PARCHMENT);
-    b.fill(MARGIN, 1096, 6, 220, INK);
-    b.stroke(MARGIN, 1096, CONTENT_W, 220, 1, LIGHT_RULE);
+    // Their Comment Card (y = 1082..1320)
+    b.fill(MARGIN, 1082, CONTENT_W, 238, PARCHMENT);
+    b.fill(MARGIN, 1082, 6, 238, INK);
+    b.stroke(MARGIN, 1082, CONTENT_W, 238, 1, LIGHT_RULE);
     b.text(
         84,
-        1124,
+        1110,
         1096,
         24,
         format!("{}'S NOTE", name.to_uppercase()),
@@ -3046,9 +3413,9 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
     if !like.comment.trim().is_empty() {
         b.text_wrap(
             84,
-            1162,
+            1148,
             1096,
-            132,
+            148,
             format!("“{}”", like.comment.trim()),
             "display",
             30,
@@ -3059,10 +3426,10 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
     } else {
         b.text_wrap(
             84,
-            1170,
+            1158,
             1096,
-            96,
-            "Sent without a note — tap Match & Start Chat below to open a conversation.",
+            100,
+            "Sent without a note — tap Match below to open a conversation.",
             "serif",
             24,
             MUTED,
@@ -3071,38 +3438,263 @@ fn draw_incoming_like_detail(b: &mut Builder, like: &IncomingLike) {
         );
     }
 
-    // Bottom Actions (y = 1376..1472)
+    // Bottom Action Bar (y = 1376..1472)
     b.hairline(MARGIN, 1344, RIGHT_EDGE);
-    b.fill(MARGIN, 1376, 360, 96, PAPER);
-    b.stroke(MARGIN, 1376, 360, 96, 2, INK);
-    vec_close_x(b, 174, 1424, 12, INK, 3);
+    if has_multiple {
+        b.quiet_btn("likes:prev", MARGIN, 1376, 176, 96, "← Prev", 19);
+    } else {
+        b.fill(MARGIN, 1376, 176, 96, PARCHMENT);
+        b.text(
+            MARGIN + 8,
+            centered_y(1376, 96, 19),
+            160,
+            30,
+            "← Prev",
+            "sans",
+            19,
+            SUBTLE,
+            "center",
+        );
+    }
+
+    b.fill(240, 1376, 232, 96, PAPER);
+    b.stroke(240, 1376, 232, 96, 2, INK);
+    vec_close_x(b, 304, 1424, 11, INK, 3);
     b.text(
-        204,
+        332,
         centered_y(1376, 96, 21),
-        140,
+        112,
         32,
-        "Skip",
+        "Pass",
         "sans",
         21,
         INK,
         "left",
     );
-    b.hit("likes:skip", MARGIN, 1376, 360, 96, "Skip incoming like");
+    b.hit("likes:pass", 240, 1376, 232, 96, "Pass incoming like");
 
-    b.fill(432, 1376, 784, 96, INK);
-    vec_heart(b, 672, 1410, 28, PAPER, true);
+    b.fill(488, 1376, 536, 96, INK);
+    vec_heart(b, 684, 1410, 28, PAPER, true);
     b.text(
-        714,
+        724,
         centered_y(1376, 96, 22),
-        340,
+        180,
         34,
-        "Match & Start Chat",
+        "Match",
         "sans",
         22,
         PAPER,
         "left",
     );
-    b.hit("likes:match", 432, 1376, 784, 96, "Match and start chat");
+    b.hit("likes:match", 488, 1376, 536, 96, "Match and start chat");
+
+    if has_multiple {
+        b.quiet_btn("likes:next", 1040, 1376, 176, 96, "Next →", 19);
+    } else {
+        b.fill(1040, 1376, 176, 96, PARCHMENT);
+        b.text(
+            1048,
+            centered_y(1376, 96, 19),
+            160,
+            30,
+            "Next →",
+            "sans",
+            19,
+            SUBTLE,
+            "center",
+        );
+    }
+}
+
+fn draw_likes_detail(b: &mut Builder, state: &AppState, like: &IncomingLike) {
+    let idx = state.likes_idx.min(state.incoming_likes.len().saturating_sub(1));
+    let roses_left = state.like_limit.superlikes.max(0);
+    let total_pages = like
+        .profile
+        .as_ref()
+        .map(|p| p.total_pages().max(1))
+        .unwrap_or(1);
+    let page = state.likes_card_page.min(total_pages - 1);
+
+    // Top Sub-Bar (y = 176..224)
+    b.quiet_btn("likes:close_profile", MARGIN, 176, 200, 48, "← Likes You", 17);
+
+    if like.is_rose {
+        b.fill(268, 176, 240, 48, INK);
+        vec_rose(b, 280, 188, 22, PAPER, INK);
+        b.text(
+            310,
+            centered_y(176, 48, 13),
+            188,
+            22,
+            "SENT YOU A ROSE",
+            "mono",
+            13,
+            PAPER,
+            "left",
+        );
+    } else {
+        b.fill(268, 176, 240, 48, PARCHMENT);
+        b.text(
+            276,
+            centered_y(176, 48, 13),
+            224,
+            22,
+            format!("LIKE {} OF {}", idx + 1, state.incoming_likes.len().max(1)),
+            "mono",
+            13,
+            INK,
+            "center",
+        );
+    }
+
+    let page_badge = match &like.profile {
+        Some(p) if page < p.photos.len() => format!("Photo {} / {}", page + 1, total_pages),
+        _ => format!("Page {} / {}", page + 1, total_pages),
+    };
+    b.fill(920, 176, 296, 48, PAPER);
+    b.stroke(920, 176, 296, 48, 1, LIGHT_RULE);
+    b.text(
+        928,
+        centered_y(176, 48, 16),
+        280,
+        24,
+        &page_badge,
+        "mono",
+        16,
+        INK,
+        "center",
+    );
+    b.hairline(MARGIN, 232, RIGHT_EDGE);
+
+    // Compact Incoming Like Comment / Target Banner (y = 240..302)
+    b.fill(MARGIN, 240, CONTENT_W, 62, PARCHMENT);
+    b.fill(
+        MARGIN,
+        240,
+        4,
+        62,
+        if like.is_rose || !like.comment.trim().is_empty() {
+            INK
+        } else {
+            MID
+        },
+    );
+    b.stroke(MARGIN, 240, CONTENT_W, 62, 1, LIGHT_RULE);
+    b.text(72, 246, 860, 20, format_liked_label(like), "mono", 12, MUTED, "left");
+    if !like.created.trim().is_empty() {
+        let short_date: String = like.created.trim().chars().take(10).collect();
+        b.text(960, 246, 236, 20, short_date, "mono", 12, MUTED, "right");
+    }
+    let banner_line = if !like.comment.trim().is_empty() {
+        format!("“{}”", like.comment.trim())
+    } else if !like.liked_item_excerpt.trim().is_empty() {
+        like.liked_item_excerpt.trim().to_string()
+    } else {
+        "Liked your profile — no note added.".to_string()
+    };
+    b.text(72, 268, 1124, 28, banner_line, "serif", 19, INK, "left");
+
+    // Expanded Profile Body
+    if let Some(p) = &like.profile {
+        draw_profile_folio_body(
+            b,
+            p,
+            page,
+            total_pages,
+            roses_left,
+            64,
+            1028,
+            354,
+            &page_badge,
+            "likes:page",
+            "remote:like_detail",
+            None,
+            None,
+            "Tap Match below to connect and start chatting",
+        );
+    } else {
+        b.fill(96, 460, 1072, 340, PARCHMENT);
+        b.fill(96, 460, 6, 340, INK);
+        b.stroke(96, 460, 1072, 340, 1, LIGHT_RULE);
+        b.text(144, 540, 976, 46, "Profile Details Unavailable", "display", 32, INK, "center");
+        b.text_wrap(
+            180,
+            606,
+            904,
+            84,
+            "Hinge did not return extra photos or prompts for this member right now. You can still Match or Pass below.",
+            "serif",
+            22,
+            DARK,
+            "center",
+            2,
+        );
+    }
+
+    // Bottom Action Dock (y = 1416..1512)
+    b.hairline(MARGIN, 1396, RIGHT_EDGE);
+    let dock_y: i16 = 1416;
+    let dock_h: u16 = 96;
+
+    b.fill(MARGIN, dock_y, 210, dock_h, PAPER);
+    b.stroke(MARGIN, dock_y, 210, dock_h, 2, INK);
+    vec_close_x(b, MARGIN + 56, dock_y + 48, 11, INK, 3);
+    b.text(
+        MARGIN + 84,
+        centered_y(dock_y, dock_h, 20),
+        108,
+        30,
+        "Pass",
+        "sans",
+        20,
+        INK,
+        "left",
+    );
+    b.hit("likes:pass", MARGIN, dock_y, 210, dock_h, "Pass incoming like");
+
+    b.fill(274, dock_y, 360, dock_h, INK);
+    vec_heart(b, 392, dock_y + 34, 28, PAPER, true);
+    b.text(
+        432,
+        centered_y(dock_y, dock_h, 21),
+        160,
+        32,
+        "Match",
+        "sans",
+        21,
+        PAPER,
+        "left",
+    );
+    b.hit("likes:match", 274, dock_y, 360, dock_h, "Match and start chat");
+
+    if page > 0 {
+        b.quiet_btn("likes:page_prev", 658, dock_y, 224, dock_h, "← Prev", 19);
+    } else {
+        b.fill(658, dock_y, 224, dock_h, PARCHMENT);
+        b.text(
+            666,
+            centered_y(dock_y, dock_h, 19),
+            208,
+            30,
+            "← Prev",
+            "sans",
+            19,
+            SUBTLE,
+            "center",
+        );
+    }
+
+    if page + 1 < total_pages {
+        let next_lbl = format!("Next ({}/{}) →", page + 2, total_pages);
+        b.pill_btn("likes:page_next", 898, dock_y, 318, dock_h, &next_lbl, true, 19);
+    } else if total_pages > 1 {
+        b.ink_outline_btn("likes:page:0", 898, dock_y, 318, dock_h, "← Back to Page 1", 19);
+    } else {
+        b.ink_outline_btn("likes:close_profile", 898, dock_y, 318, dock_h, "← Likes You", 19);
+    }
+
+    prefetch_likes_assets(b, state, like, Some(page));
 }
 
 // ---------------- Screen 4: Matches Inbox ----------------
@@ -3223,6 +3815,15 @@ fn draw_matches(b: &mut Builder, state: &AppState, now_ms: i64) {
     if total_pages > 1 {
         draw_pager_bar(b, "matches:page:prev", "matches:page:next", page, total_pages, 1450);
     }
+
+    let mut prefetch_urls = Vec::with_capacity(MAX_PREFETCH_ASSETS);
+    for m in ordered.iter().skip(start + per_page).chain(ordered.iter().take(start)) {
+        let u = m.peer_photo_url.trim();
+        if !u.is_empty() {
+            prefetch_urls.push(u.to_string());
+        }
+    }
+    b.prefetch_remote(prefetch_urls);
 }
 
 fn draw_match_row(b: &mut Builder, m: &MatchChannel, idx: usize, y: i16, now_ms: i64) {
@@ -3766,15 +4367,29 @@ fn draw_my_profile_tab(b: &mut Builder, state: &AppState) {
             "left",
             4,
         );
-        b.ink_outline_btn(
-            &format!("profile:edit:prompt:{i}"),
-            1016,
-            py + 98,
-            164,
-            68,
-            "Edit",
-            19,
-        );
+        if i < up.answers.len() {
+            b.ink_outline_btn(
+                &format!("profile:edit:prompt:{i}"),
+                1016,
+                py + 98,
+                164,
+                68,
+                "Edit",
+                19,
+            );
+        } else {
+            b.text(
+                1016,
+                py + 118,
+                164,
+                28,
+                "Not set",
+                "mono",
+                14,
+                MUTED,
+                "center",
+            );
+        }
     }
 }
 
@@ -4275,6 +4890,32 @@ fn plural_usize(n: usize, singular: &str, plural: &str) -> String {
         format!("{n} {singular}")
     } else {
         format!("{n} {plural}")
+    }
+}
+
+fn push_remaining_profile_photos(out: &mut Vec<String>, p: &PublicProfile, current_page: usize) {
+    for ph in p
+        .photos
+        .iter()
+        .skip(current_page + 1)
+        .chain(p.photos.iter().take(current_page))
+    {
+        let u = ph.url.trim();
+        if !u.is_empty() {
+            out.push(u.to_string());
+        }
+    }
+}
+
+fn push_nth_photo(out: &mut Vec<String>, p: &PublicProfile, n: usize) {
+    if let Some(u) = p
+        .photos
+        .iter()
+        .map(|ph| ph.url.trim())
+        .filter(|u| !u.is_empty())
+        .nth(n)
+    {
+        out.push(u.to_string());
     }
 }
 

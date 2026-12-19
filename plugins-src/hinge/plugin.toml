@@ -1,6 +1,6 @@
 id = "calico.hinge"
 name = "Hinge"
-version = "0.2.0"
+version = "0.2.1"
 description = "Calm monochrome Hinge client for Kindle: sign in via Phone QR or SMS, browse live profiles, photos, and prompts, send thoughtful likes, comments, and roses, view Standouts and Likes You, chat with matches, and manage your profile and preferences."
 author = "Calico"
 kind = "app"

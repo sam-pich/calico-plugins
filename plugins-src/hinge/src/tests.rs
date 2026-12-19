@@ -5,7 +5,8 @@
 //! `prod-api.hingeaws.net` + SendBird protocol fidelity and 1264x1680 E-Ink invariants.
 
 use crate::api::{
-    iso_no_millis, optimize_hinge_photo_url, random_uuid, ApiConfig, HttpReq, HttpResp,
+    iso_no_millis, optimize_hinge_photo_url, random_uuid, unoptimize_hinge_photo_url, ApiConfig,
+    HttpReq, HttpResp, HINGE_IMG_TRANSFORM,
 };
 use crate::canvas::render_view;
 use crate::model::{
@@ -1739,7 +1740,7 @@ fn all_screens_states_and_modals_pass_strict_layout_invariants() {
     audit_state("layout_like_composer_photo", &st);
     st.like_composer = None;
 
-    // 3. Standouts (Empty + Populated)
+    // 3. Standouts (Empty + Populated Deck + Expanded Full Profile pages)
     st.screen = Screen::Standouts;
     st.standouts_loaded = true;
     audit_state("layout_standouts_empty", &st);
@@ -1747,25 +1748,70 @@ fn all_screens_states_and_modals_pass_strict_layout_invariants() {
         sample_test_profile("200001", "Quinn", true),
         sample_test_profile("200002", "Rowan", true),
     ];
-    audit_state("layout_standouts_populated", &st);
+    let st_deck = audit_state("layout_standouts_populated", &st);
+    assert_eq!(st_deck["total_pages"].as_u64(), Some(2));
+    st.standout_detail_open = true;
+    for pg in 0..st.standouts[0].total_pages() {
+        st.standout_card_page = pg;
+        let det = audit_state(&format!("layout_standouts_detail_page_{pg}"), &st);
+        assert_eq!(det["page"].as_u64(), Some(pg as u64));
+        assert_eq!(
+            det["total_pages"].as_u64(),
+            Some(st.standouts[0].total_pages() as u64)
+        );
+    }
+    st.standout_detail_open = false;
+    st.standout_card_page = 0;
 
-    // 4. Likes You (Empty + Populated with Rose & Comment)
+    // 4. Likes You (Empty + Populated Deck + Expanded Full Profile pages + Profile=None fallback)
     st.screen = Screen::LikesYou;
     st.likes_loaded = true;
     audit_state("layout_likes_empty", &st);
-    st.incoming_likes = vec![IncomingLike {
-        subject_id: "300001".into(),
-        rating_id: "r-1".into(),
-        rating_token: "rt-300001".into(),
-        origin: "likes".into(),
-        comment: "That lighthouse essay collection sounds brilliant.".into(),
-        liked_item_label: "A life goal of mine".into(),
-        liked_item_excerpt: "Read every book on my shelf before buying more.".into(),
-        is_rose: true,
-        created: "2026-12-19T12:00:00Z".into(),
-        profile: Some(sample_test_profile("300001", "Sage", false)),
-    }];
-    audit_state("layout_likes_populated", &st);
+    st.incoming_likes = vec![
+        IncomingLike {
+            subject_id: "300001".into(),
+            rating_id: "r-1".into(),
+            rating_token: "rt-300001".into(),
+            origin: "likes".into(),
+            comment: "That lighthouse essay collection sounds brilliant.".into(),
+            liked_item_label: "A life goal of mine".into(),
+            liked_item_excerpt: "Read every book on my shelf before buying more.".into(),
+            is_rose: true,
+            created: "2026-12-19T12:00:00Z".into(),
+            profile: Some(sample_test_profile("300001", "Sage", false)),
+        },
+        IncomingLike {
+            subject_id: "300002".into(),
+            rating_id: "r-2".into(),
+            rating_token: "rt-300002".into(),
+            origin: "likes".into(),
+            comment: String::new(),
+            liked_item_label: "Photo".into(),
+            liked_item_excerpt: String::new(),
+            is_rose: false,
+            created: "2026-12-19T13:00:00Z".into(),
+            profile: None,
+        },
+    ];
+    let ld = audit_state("layout_likes_populated", &st);
+    assert_eq!(ld["total_pages"].as_u64(), Some(2));
+    st.likes_detail_open = true;
+    let l0_pages = st.incoming_likes[0].profile.as_ref().unwrap().total_pages();
+    assert_eq!(l0_pages, 4, "2 photos, 3 answers + 1 extra poll must yield 4 pages");
+    for pg in 0..l0_pages {
+        st.likes_card_page = pg;
+        let det = audit_state(&format!("layout_likes_detail_page_{pg}"), &st);
+        assert_eq!(det["page"].as_u64(), Some(pg as u64));
+        assert_eq!(det["total_pages"].as_u64(), Some(l0_pages as u64));
+    }
+    // Also test expanded fallback when profile is None
+    st.likes_idx = 1;
+    st.likes_card_page = 0;
+    let det_none = audit_state("layout_likes_detail_no_profile", &st);
+    assert_eq!(det_none["total_pages"].as_u64(), Some(1));
+    st.likes_idx = 0;
+    st.likes_detail_open = false;
+    st.likes_card_page = 0;
 
     // 5. Matches Inbox (Empty + Multi-page Your Turn & Their Turn)
     st.screen = Screen::Matches;
@@ -2172,18 +2218,27 @@ fn hinge_v10_view_token_post_hydration_likes_left_question_id_and_409_426() {
     assert!(sess.installed, "409 on /identity/install should mark installed=true");
 }
 
-// ---------------- 10. v0.2.0 Turbo Upgrades: Photo Transform, Prefetch, Slim State ----------------
+// ---------------- 10. v0.2.1 Upgrades: w_520,q_70 Photo Transform, 24-Slot Prefetch, Standouts Full Profile ----------------
 
 #[test]
-fn optimize_hinge_photo_url_rewrites_only_raw_media_hingenexus_uploads() {
+fn optimize_hinge_photo_url_rewrites_raw_and_upgrades_legacy_media_hingenexus_uploads() {
+    assert_eq!(HINGE_IMG_TRANSFORM, "w_520,q_70");
     let raw = "https://media.hingenexus.com/image/upload/v1700000000/abc/portrait.jpg";
-    let expected = "https://media.hingenexus.com/image/upload/c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75/v1700000000/abc/portrait.jpg";
+    let legacy = "https://media.hingenexus.com/image/upload/c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75/v1700000000/abc/portrait.jpg";
+    let expected = "https://media.hingenexus.com/image/upload/w_520,q_70/v1700000000/abc/portrait.jpg";
+
     let once = optimize_hinge_photo_url(raw);
     assert_eq!(once, expected);
     // Idempotent
     assert_eq!(optimize_hinge_photo_url(&once), expected);
+    // Upgrades legacy v0.2.0 transform
+    assert_eq!(optimize_hinge_photo_url(legacy), expected);
+    // unoptimize strips BOTH current w_520,q_70/ and legacy c_fill,.../
+    assert_eq!(unoptimize_hinge_photo_url(expected), raw);
+    assert_eq!(unoptimize_hinge_photo_url(legacy), raw);
+    assert_eq!(unoptimize_hinge_photo_url(raw), raw);
 
-    // Already has a transform segment (comma or known Cloudinary prefix)
+    // Already has another custom transform segment (comma or known Cloudinary prefix)
     for already in [
         "https://media.hingenexus.com/image/upload/c_fill,w_320,h_320/v1/p.jpg",
         "https://media.hingenexus.com/image/upload/c_thumb/v1/p.jpg",
@@ -2196,8 +2251,9 @@ fn optimize_hinge_photo_url_rewrites_only_raw_media_hingenexus_uploads() {
         assert_eq!(optimize_hinge_photo_url(already), already);
     }
 
-    // Other hosts and non-/image/upload/ paths remain strictly untouched
+    // Video poster URLs, other hosts, and non-/image/upload/ paths remain strictly untouched
     for untouched in [
+        "https://media.hingenexus.com/video/upload/so_0p/abc123.jpeg",
         "https://cdn.hingenexus.com/test/100001_0.jpg",
         "https://cdn.hingenexus.com/image/upload/v1/100001.jpg",
         "https://media.hingenexus.com/test/900001.jpg",
@@ -2205,9 +2261,66 @@ fn optimize_hinge_photo_url_rewrites_only_raw_media_hingenexus_uploads() {
         "https://media.hingenexus.com/image/upload/",
     ] {
         assert_eq!(optimize_hinge_photo_url(untouched), untouched);
+        assert_eq!(unoptimize_hinge_photo_url(untouched), untouched);
     }
 
-    // Verify send_like strips our injected transform before sending back to Hinge
+    // AppState::load() normalizes stale cached raw & legacy URLs in-memory WITHOUT writing KV
+    setup_mock();
+    let cfg = ApiConfig::default();
+    let mut cached = AppState::new_signed_out();
+    cached.discover_profiles = vec![PublicProfile {
+        subject_id: "d1".into(),
+        photos: vec![
+            PhotoAsset { url: raw.into(), ..Default::default() },
+            PhotoAsset {
+                url: "https://media.hingenexus.com/video/upload/so_0p/v1.jpeg".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }];
+    cached.standouts = vec![PublicProfile {
+        subject_id: "s1".into(),
+        photos: vec![PhotoAsset { url: legacy.into(), ..Default::default() }],
+        ..Default::default()
+    }];
+    cached.incoming_likes = vec![IncomingLike {
+        subject_id: "l1".into(),
+        profile: Some(PublicProfile {
+            subject_id: "l1".into(),
+            photos: vec![PhotoAsset { url: legacy.into(), ..Default::default() }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    cached.matches = vec![MatchChannel {
+        channel_url: "ch1".into(),
+        peer_id: "m1".into(),
+        peer_photo_url: raw.into(),
+        ..Default::default()
+    }];
+    let stale_state_json = serde_json::to_string(&cached).unwrap();
+    let stale_session_json = serde_json::to_string(&SessionCredentials::default()).unwrap();
+    crate::kv_set(KV_STATE_KEY, &stale_state_json);
+    crate::kv_set(KV_SESSION_KEY, &stale_session_json);
+
+    let loaded = AppState::load(&cfg);
+    assert_eq!(loaded.discover_profiles[0].photos[0].url, expected);
+    assert_eq!(
+        loaded.discover_profiles[0].photos[1].url,
+        "https://media.hingenexus.com/video/upload/so_0p/v1.jpeg"
+    );
+    assert_eq!(loaded.standouts[0].photos[0].url, expected);
+    assert_eq!(
+        loaded.incoming_likes[0].profile.as_ref().unwrap().photos[0].url,
+        expected
+    );
+    assert_eq!(loaded.matches[0].peer_photo_url, expected);
+    // Must NOT rewrite KV_STATE_KEY or KV_SESSION_KEY during load()
+    assert_eq!(crate::kv_get(KV_STATE_KEY).as_deref(), Some(stale_state_json.as_str()));
+    assert_eq!(crate::kv_get(KV_SESSION_KEY).as_deref(), Some(stale_session_json.as_str()));
+
+    // Verify send_like strips BOTH new w_520,q_70/ and legacy c_fill,.../ before sending back to Hinge
     setup_mock();
     configure_signed_in_secrets();
     let cfg = crate::load_api_config();
@@ -2223,35 +2336,54 @@ fn optimize_hinge_photo_url_rewrites_only_raw_media_hingenexus_uploads() {
         ok_json(json!({}))
     });
     let mut client = crate::api::HingeClient::new(&cfg, &mut sess, 1_900_000_000_000);
-    let draft = LikeDraft {
-        subject_id: "12345".into(),
-        rating_token: "rt-1".into(),
-        origin: "compatibles".into(),
-        profile_name: "Elena".into(),
-        profile_age: 28,
-        target_kind: LikeTargetKind::Photo,
-        target_index: 0,
-        target_heading: "Photo 1".into(),
-        target_excerpt: String::new(),
-        photo: Some(PhotoAsset {
-            url: expected.into(),
-            ..Default::default()
-        }),
-        prompt: None,
-        comment: String::new(),
-        use_rose: false,
-        from_standouts: false,
-    };
-    let _ = client.send_like(&draft).unwrap();
+    for (url, use_rose) in [(expected, false), (legacy, true)] {
+        let draft = LikeDraft {
+            subject_id: "12345".into(),
+            rating_token: "rt-1".into(),
+            origin: if use_rose { "standouts".into() } else { "compatibles".into() },
+            profile_name: "Elena".into(),
+            profile_age: 28,
+            target_kind: LikeTargetKind::Photo,
+            target_index: 0,
+            target_heading: "Photo 1".into(),
+            target_excerpt: String::new(),
+            photo: Some(PhotoAsset {
+                url: url.into(),
+                ..Default::default()
+            }),
+            prompt: None,
+            comment: String::new(),
+            use_rose,
+            from_standouts: use_rose,
+        };
+        let _ = client.send_like(&draft).unwrap();
+    }
     mock_host::RECORDED_REQS.with(|r| {
         let reqs = r.borrow();
-        let rate = reqs
+        let rates: Vec<&HttpReq> = reqs
             .iter()
-            .find(|q| q.url.ends_with("/rate/v2/initiate"))
-            .expect("rate request");
-        let body: Value = serde_json::from_str(rate.body.as_deref().unwrap()).unwrap();
-        assert_eq!(body["content"]["photo"]["url"].as_str(), Some(raw));
+            .filter(|q| q.url.ends_with("/rate/v2/initiate"))
+            .collect();
+        assert_eq!(rates.len(), 2);
+        for rate in rates {
+            let body: Value = serde_json::from_str(rate.body.as_deref().unwrap()).unwrap();
+            assert_eq!(body["content"]["photo"]["url"].as_str(), Some(raw));
+        }
     });
+
+    // Also verify canvas render shrinks stale un-normalized URLs in-place during render_view()
+    let mut raw_st = cached;
+    raw_st.session = SessionCredentials {
+        identity_id: TEST_SELF_ID.into(),
+        hinge_token: TEST_HINGE_SECRET.into(),
+        ..Default::default()
+    };
+    raw_st.auth_flow = AuthFlowState::SignedIn;
+    raw_st.screen = Screen::Discover;
+    raw_st.discover_loaded = true;
+    let rv = render_view(&raw_st, &cfg, 1_900_000_000_000);
+    assert!(rv.remote_assets.values().any(|u| u == expected));
+    assert!(!rv.remote_assets.values().any(|u| u == raw || u == legacy));
 }
 
 #[test]
@@ -2325,7 +2457,7 @@ fn discover_standouts_and_likes_emit_visible_plus_prefetch_assets() {
     );
     audit_view_json("discover_prefetch", &serde_json::to_vec(&view).unwrap());
 
-    // Standouts: visible primary + prefetch next card primary + second photo on current card
+    // Standouts: visible primary + remaining photos of current card + next card primary
     st.screen = Screen::Standouts;
     st.standouts = vec![
         make_prof(
@@ -2342,15 +2474,15 @@ fn discover_standouts_and_likes_emit_visible_plus_prefetch_assets() {
     let s_view = render_view(&st, &cfg, 1_900_000_000_000);
     assert_eq!(
         s_view.remote_assets.get("__prefetch__0").map(String::as_str),
-        Some("https://media.hingenexus.com/s1_0.jpg")
+        Some("https://media.hingenexus.com/s0_1.jpg")
     );
     assert_eq!(
         s_view.remote_assets.get("__prefetch__1").map(String::as_str),
-        Some("https://media.hingenexus.com/s0_1.jpg")
+        Some("https://media.hingenexus.com/s1_0.jpg")
     );
     audit_view_json("standouts_prefetch", &serde_json::to_vec(&s_view).unwrap());
 
-    // Likes You: visible primary + prefetch next card primary + second photo on current card
+    // Likes You: visible primary + remaining photos of active like + next card primary
     st.screen = Screen::LikesYou;
     st.incoming_likes = vec![
         IncomingLike {
@@ -2375,13 +2507,768 @@ fn discover_standouts_and_likes_emit_visible_plus_prefetch_assets() {
     let l_view = render_view(&st, &cfg, 1_900_000_000_000);
     assert_eq!(
         l_view.remote_assets.get("__prefetch__0").map(String::as_str),
-        Some("https://media.hingenexus.com/l1_0.jpg")
+        Some("https://media.hingenexus.com/l0_1.jpg")
     );
     assert_eq!(
         l_view.remote_assets.get("__prefetch__1").map(String::as_str),
-        Some("https://media.hingenexus.com/l0_1.jpg")
+        Some("https://media.hingenexus.com/l1_0.jpg")
     );
     audit_view_json("likes_prefetch", &serde_json::to_vec(&l_view).unwrap());
+}
+
+#[test]
+fn aggressive_24_slot_prefetch_on_discover_standouts_likes_and_matches() {
+    let raw_url = |id: &str, idx: usize| {
+        format!("https://media.hingenexus.com/image/upload/v1700000/{id}_{idx}.jpg")
+    };
+    let opt_url = |id: &str, idx: usize| {
+        format!("https://media.hingenexus.com/image/upload/w_520,q_70/v1700000/{id}_{idx}.jpg")
+    };
+    let make_prof = |id: &str, n_photos: usize| PublicProfile {
+        subject_id: id.into(),
+        first_name: id.into(),
+        age: 27,
+        photos: (0..n_photos)
+            .map(|i| PhotoAsset {
+                url: raw_url(id, i),
+                ..Default::default()
+            })
+            .collect(),
+        answers: vec![PromptAnswer {
+            question: "Simple pleasures".into(),
+            answer: "Coffee and rain".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let cfg = ApiConfig::default();
+    let mut st = AppState::new_signed_out();
+    st.session = SessionCredentials {
+        identity_id: TEST_SELF_ID.into(),
+        hinge_token: TEST_HINGE_SECRET.into(),
+        ..Default::default()
+    };
+    st.auth_flow = AuthFlowState::SignedIn;
+    st.discover_loaded = true;
+
+    // 1. Discover: 8 profiles, current profile has 6 photos, starting at page 2
+    st.screen = Screen::Discover;
+    st.discover_profiles = (0..8).map(|i| make_prof(&format!("d{i}"), 6)).collect();
+    st.discover_idx = 0;
+    st.card_page = 2;
+
+    let d_view = render_view(&st, &cfg, 1_900_000_000_000);
+    assert!(d_view.remote_assets.len() <= 24);
+    assert_eq!(d_view.page, 2);
+    assert_eq!(d_view.total_pages, 6);
+    // Expected prefetch order: d0_{3,4,5,0,1}, d{1..=6}_0, d{1..=4}_1 -> 15 prefetches + 1 visible = 16
+    let expected_d_prefetch: Vec<String> = vec![
+        opt_url("d0", 3),
+        opt_url("d0", 4),
+        opt_url("d0", 5),
+        opt_url("d0", 0),
+        opt_url("d0", 1),
+        opt_url("d1", 0),
+        opt_url("d2", 0),
+        opt_url("d3", 0),
+        opt_url("d4", 0),
+        opt_url("d5", 0),
+        opt_url("d6", 0),
+        opt_url("d1", 1),
+        opt_url("d2", 1),
+        opt_url("d3", 1),
+        opt_url("d4", 1),
+    ];
+    for (slot, want) in expected_d_prefetch.iter().enumerate() {
+        assert_eq!(
+            d_view.remote_assets.get(&format!("__prefetch__{slot}")),
+            Some(want),
+            "discover prefetch slot {slot} mismatch"
+        );
+    }
+    assert!(d_view
+        .remote_assets
+        .values()
+        .all(|u| u.contains("/w_520,q_70/")));
+
+    // 2. Standouts deck: 10 profiles with 6 photos each, starting at standout_idx = 3 -> caps at 20 prefetch + 1 visible = 21
+    st.screen = Screen::Standouts;
+    st.standout_detail_open = false;
+    st.standouts = (0..10).map(|i| make_prof(&format!("s{i}"), 6)).collect();
+    st.standout_idx = 3;
+
+    let sd_view = render_view(&st, &cfg, 1_900_000_000_000);
+    let sd_prefetches = sd_view
+        .remote_assets
+        .keys()
+        .filter(|k| k.starts_with("__prefetch__"))
+        .count();
+    assert_eq!(sd_prefetches, 20);
+    assert_eq!(sd_view.remote_assets.len(), 21);
+    let expected_sd: Vec<String> = vec![
+        // All remaining photos of current standout s3
+        opt_url("s3", 1),
+        opt_url("s3", 2),
+        opt_url("s3", 3),
+        opt_url("s3", 4),
+        opt_url("s3", 5),
+        // photos[0] of all other standouts wrapping around from 4
+        opt_url("s4", 0),
+        opt_url("s5", 0),
+        opt_url("s6", 0),
+        opt_url("s7", 0),
+        opt_url("s8", 0),
+        opt_url("s9", 0),
+        opt_url("s0", 0),
+        opt_url("s1", 0),
+        opt_url("s2", 0),
+        // photos[1] of next standouts filling up to 20 prefetch slots
+        opt_url("s4", 1),
+        opt_url("s5", 1),
+        opt_url("s6", 1),
+        opt_url("s7", 1),
+        opt_url("s8", 1),
+        opt_url("s9", 1),
+    ];
+    for (slot, want) in expected_sd.iter().enumerate() {
+        assert_eq!(
+            sd_view.remote_assets.get(&format!("__prefetch__{slot}")),
+            Some(want),
+            "standouts deck prefetch slot {slot} mismatch"
+        );
+    }
+
+    // 3. Standouts expanded full profile on page 1: prefetches s3_{2,3,4,5,0} then wrap-around s4..s2 primaries
+    st.standout_detail_open = true;
+    st.standout_card_page = 1;
+    let se_view = render_view(&st, &cfg, 1_900_000_000_000);
+    let se_prefetches = se_view
+        .remote_assets
+        .keys()
+        .filter(|k| k.starts_with("__prefetch__"))
+        .count();
+    assert_eq!(se_prefetches, 20);
+    assert_eq!(se_view.remote_assets.len(), 21);
+    assert_eq!(se_view.remote_assets.get("__prefetch__0"), Some(&opt_url("s3", 2)));
+    assert_eq!(se_view.remote_assets.get("__prefetch__4"), Some(&opt_url("s3", 0)));
+    assert_eq!(se_view.remote_assets.get("__prefetch__5"), Some(&opt_url("s4", 0)));
+    assert_eq!(se_view.remote_assets.get("__prefetch__13"), Some(&opt_url("s2", 0)));
+
+    // 4. Matches: 25 matches -> 5 visible + 19 prefetches = 24 total asset budget
+    st.standout_detail_open = false;
+    st.screen = Screen::Matches;
+    st.matches_page = 0;
+    st.matches = (0..25)
+        .map(|i| MatchChannel {
+            channel_url: format!("ch_{i}"),
+            peer_id: format!("m{i}"),
+            peer_name: format!("M{i}"),
+            peer_photo_url: raw_url(&format!("m{i}"), 0),
+            last_message_at_ms: 1_900_000_000_000 - (i as i64) * 1000,
+            your_turn: i < 10,
+            ..Default::default()
+        })
+        .collect();
+    let m_view = render_view(&st, &cfg, 1_900_000_000_000);
+    assert_eq!(m_view.remote_assets.len(), 24);
+    assert_eq!(
+        m_view
+            .remote_assets
+            .keys()
+            .filter(|k| k.starts_with("__prefetch__"))
+            .count(),
+        19
+    );
+    assert!(m_view
+        .remote_assets
+        .values()
+        .all(|u| u.contains("/w_520,q_70/")));
+}
+
+#[test]
+fn standouts_full_profile_open_close_swipe_and_rose_plus_likes_swipe() {
+    setup_mock();
+    configure_signed_in_secrets();
+
+    mock_host::set_http_handler(|req: &HttpReq| {
+        let url = req.url.as_str();
+        let method = req.method.as_str();
+        if method == "POST" && url.ends_with("/prompts") {
+            return ok_json(json!({ "prompts": [{ "id": "p_1", "prompt": "Simple pleasures" }] }));
+        }
+        if method == "GET" && url.ends_with("/likelimit") {
+            return ok_json(json!({ "likes": 8, "superlikes": 3 }));
+        }
+        if method == "POST" && url.ends_with("/rec/v2") {
+            return ok_json(json!({ "feeds": [] }));
+        }
+        if method == "GET" && url.ends_with("/standouts/v3") {
+            return ok_json(json!({
+                "standouts": [
+                    { "subjectId": "st0", "ratingToken": "rt-st0", "origin": "standouts", "reason": "Popular prompt" },
+                    { "subjectId": "st1", "ratingToken": "rt-st1", "origin": "standouts", "reason": "Great photos" },
+                    { "subjectId": "st2", "ratingToken": "rt-st2", "origin": "standouts", "reason": "Top pick" }
+                ]
+            }));
+        }
+        if method == "GET" && url.ends_with("/like/v2") {
+            return ok_json(json!({
+                "likes": [
+                    { "subjectId": "lk0", "rating": { "ratingId": "r0", "ratingToken": "rt-lk0" } },
+                    { "subjectId": "lk1", "rating": { "ratingId": "r1", "ratingToken": "rt-lk1" } }
+                ]
+            }));
+        }
+        if method == "GET" && url.contains("/user/v3/public?ids=") {
+            return ok_json(json!([
+                { "userId": "st0", "profile": { "firstName": "Quinn", "age": 28, "location": { "name": "SoHo" }, "selfieVerified": true } },
+                { "userId": "st1", "profile": { "firstName": "Rowan", "age": 29, "location": { "name": "Chelsea" } } },
+                { "userId": "st2", "profile": { "firstName": "Iris", "age": 27, "location": { "name": "Brooklyn" } } },
+                { "userId": "lk0", "profile": { "firstName": "Sage", "age": 26 } },
+                { "userId": "lk1", "profile": { "firstName": "Nora", "age": 30 } }
+            ]));
+        }
+        if method == "GET" && url.contains("/content/v2/public?ids=") {
+            return ok_json(json!([
+                {
+                    "userId": "st0",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st0_0.jpg", "contentId": "p0" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st0_1.jpg", "contentId": "p1" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st0_2.jpg", "contentId": "p2" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st0_3.jpg", "contentId": "p3" }
+                        ],
+                        "answers": [
+                            { "contentId": "a0", "promptId": "p_1", "answer": "Morning walks" },
+                            { "contentId": "a1", "promptId": "p_1", "answer": "Vinyl records" }
+                        ]
+                    }
+                },
+                {
+                    "userId": "st1",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st1_0.jpg", "contentId": "q0" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st1_1.jpg", "contentId": "q1" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/st1_2.jpg", "contentId": "q2" }
+                        ],
+                        "answers": [
+                            { "contentId": "b0", "promptId": "p_1", "answer": "Fresh espresso" },
+                            { "contentId": "b1", "promptId": "p_1", "answer": "Paperbacks" },
+                            { "contentId": "b2", "promptId": "p_1", "answer": "Weekend trains" }
+                        ]
+                    }
+                },
+                {
+                    "userId": "st2",
+                    "content": {
+                        "photos": [{ "url": "https://media.hingenexus.com/image/upload/v1/st2_0.jpg", "contentId": "z0" }],
+                        "answers": [{ "contentId": "c0", "promptId": "p_1", "answer": "Rainy bookstores" }]
+                    }
+                },
+                {
+                    "userId": "lk0",
+                    "content": {
+                        "photos": [{ "url": "https://media.hingenexus.com/image/upload/v1/lk0_0.jpg", "contentId": "l0" }],
+                        "answers": []
+                    }
+                },
+                {
+                    "userId": "lk1",
+                    "content": {
+                        "photos": [{ "url": "https://media.hingenexus.com/image/upload/v1/lk1_0.jpg", "contentId": "l1" }],
+                        "answers": []
+                    }
+                }
+            ]));
+        }
+        if method == "POST" && url.ends_with("/rate/v2/initiate") {
+            return ok_json(json!({ "matched": false }));
+        }
+        ok_json(json!({}))
+    });
+
+    let _ = dispatch_event(PluginEvent::Init);
+
+    // 1. Open Standouts deck -> total_pages == standouts.len() (3), page == 0
+    let deck_v = audit_view_json(
+        "standouts_deck_open",
+        &dispatch_event(PluginEvent::Action { id: "tab:standouts".into() }),
+    );
+    assert_eq!(deck_v["page"].as_u64(), Some(0));
+    assert_eq!(deck_v["total_pages"].as_u64(), Some(3));
+    let deck_cmds = deck_v["canvas"]["commands"].as_array().unwrap();
+    let open_hits = deck_cmds
+        .iter()
+        .filter(|c| c["op"] == "hit_region" && c["id"] == "standouts:open_profile")
+        .count();
+    assert_eq!(open_hits, 3, "portrait, header, and View Full Profile button must open profile");
+
+    // Lock session value to confirm read-only navigation never rewrites KV_SESSION_KEY
+    let cur_session = crate::kv_get(KV_SESSION_KEY).unwrap();
+    let spaced_session = format!(" {cur_session} ");
+    crate::kv_set(KV_SESSION_KEY, &spaced_session);
+    reset_cached_state();
+    let req_count_before_nav = mock_host::RECORDED_REQS.with(|r| r.borrow().len());
+
+    // 2. Swipe through Standouts deck via PageChange
+    let deck_p1 = audit_view_json(
+        "standouts_deck_swipe_1",
+        &dispatch_event(PluginEvent::PageChange { page: 1 }),
+    );
+    assert_eq!(deck_p1["page"].as_u64(), Some(1));
+    assert_eq!(deck_p1["total_pages"].as_u64(), Some(3));
+    assert!(std::str::from_utf8(&serde_json::to_vec(&deck_p1).unwrap())
+        .unwrap()
+        .contains("Rowan"));
+
+    // 3. Open full profile on Rowan (3 photos, 3 prompts -> total_pages == 3)
+    let full_0 = audit_view_json(
+        "standouts_full_open",
+        &dispatch_event(PluginEvent::Action { id: "standouts:open_profile".into() }),
+    );
+    assert_eq!(full_0["page"].as_u64(), Some(0));
+    assert_eq!(full_0["total_pages"].as_u64(), Some(3));
+    let full_0_cmds = full_0["canvas"]["commands"].as_array().unwrap();
+    assert!(full_0_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "standouts:close_profile"));
+    assert!(full_0_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "standouts:rose"));
+    assert!(full_0_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "standouts:page_next"));
+
+    // 4. Swipe through photos/prompts inside Rowan's full profile
+    let full_2 = audit_view_json(
+        "standouts_full_swipe_2",
+        &dispatch_event(PluginEvent::PageChange { page: 2 }),
+    );
+    assert_eq!(full_2["page"].as_u64(), Some(2));
+    assert_eq!(full_2["total_pages"].as_u64(), Some(3));
+
+    let full_1 = audit_view_json(
+        "standouts_full_page_prev",
+        &dispatch_event(PluginEvent::Action { id: "standouts:page_prev".into() }),
+    );
+    assert_eq!(full_1["page"].as_u64(), Some(1));
+
+    let full_2_btn = audit_view_json(
+        "standouts_full_page_next",
+        &dispatch_event(PluginEvent::Action { id: "standouts:page_next".into() }),
+    );
+    assert_eq!(full_2_btn["page"].as_u64(), Some(2));
+
+    // Close back to deck
+    let back_deck = audit_view_json(
+        "standouts_full_close",
+        &dispatch_event(PluginEvent::Action { id: "standouts:close_profile".into() }),
+    );
+    assert_eq!(back_deck["page"].as_u64(), Some(1));
+    assert_eq!(back_deck["total_pages"].as_u64(), Some(3));
+
+    // Verify zero HTTP requests and zero KV_SESSION_KEY rewrites during navigation
+    assert_eq!(
+        mock_host::RECORDED_REQS.with(|r| r.borrow().len()),
+        req_count_before_nav
+    );
+    assert_eq!(crate::kv_get(KV_SESSION_KEY).as_deref(), Some(spaced_session.as_str()));
+
+    // 5. Open profile again, go to page 1, and send Rose on Rowan's page 1 prompt
+    let _ = dispatch_event(PluginEvent::Action { id: "standouts:open_profile".into() });
+    let _ = dispatch_event(PluginEvent::PageChange { page: 1 });
+    let rose_comp = audit_view_json(
+        "standouts_full_rose_composer",
+        &dispatch_event(PluginEvent::Action { id: "standouts:rose".into() }),
+    );
+    assert!(std::str::from_utf8(&serde_json::to_vec(&rose_comp).unwrap())
+        .unwrap()
+        .contains("Paperbacks"));
+    let after_rose = audit_view_json(
+        "standouts_full_rose_sent",
+        &dispatch_event(PluginEvent::Action { id: "composer:send".into() }),
+    );
+    // Returns cleanly to Standouts deck with Rowan removed (2 left)
+    assert_eq!(after_rose["total_pages"].as_u64(), Some(2));
+    mock_host::RECORDED_REQS.with(|r| {
+        let reqs = r.borrow();
+        let rate = reqs
+            .iter()
+            .rev()
+            .find(|q| q.url.ends_with("/rate/v2/initiate"))
+            .expect("expected rose rate request");
+        let body: Value = serde_json::from_str(rate.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["subjectId"].as_str(), Some("st1"));
+        assert_eq!(body["initiatedWith"].as_str(), Some("superlike"));
+        assert_eq!(body["content"]["prompt"]["answer"].as_str(), Some("Paperbacks"));
+    });
+
+    // 6. Likes You swiping via PageChange
+    let likes_0 = audit_view_json(
+        "likes_deck_0",
+        &dispatch_event(PluginEvent::Action { id: "tab:likes".into() }),
+    );
+    assert_eq!(likes_0["page"].as_u64(), Some(0));
+    assert_eq!(likes_0["total_pages"].as_u64(), Some(2));
+    let likes_1 = audit_view_json(
+        "likes_deck_swipe_1",
+        &dispatch_event(PluginEvent::PageChange { page: 1 }),
+    );
+    assert_eq!(likes_1["page"].as_u64(), Some(1));
+    assert_eq!(likes_1["total_pages"].as_u64(), Some(2));
+    assert!(std::str::from_utf8(&serde_json::to_vec(&likes_1).unwrap())
+        .unwrap()
+        .contains("Nora"));
+}
+
+#[test]
+fn full_ux_qa_all_5_tabs_swipe_open_close_actions_and_prefetch() {
+    setup_mock();
+    configure_signed_in_secrets();
+
+    let assert_all_media_optimized = |label: &str, v: &Value| {
+        if let Some(ra) = v.get("remote_assets").and_then(Value::as_object) {
+            assert!(ra.len() <= 24, "{label}: remote_assets len {} > 24", ra.len());
+            for (k, url_v) in ra {
+                let u = url_v.as_str().unwrap_or("");
+                if u.starts_with("https://media.hingenexus.com/image/upload/") {
+                    assert!(
+                        u.contains("/w_520,q_70/"),
+                        "{label}: asset {k} missing w_520,q_70 transform: {u}"
+                    );
+                }
+            }
+        }
+    };
+
+    let hydrated_l2 = Rc::new(Cell::new(false));
+    let hl2 = hydrated_l2.clone();
+
+    mock_host::set_http_handler(move |req: &HttpReq| {
+        let url = req.url.as_str();
+        let method = req.method.as_str();
+        if method == "POST" && url.ends_with("/prompts") {
+            return ok_json(json!({ "prompts": [{ "id": "p_1", "prompt": "Simple pleasures" }] }));
+        }
+        if method == "GET" && url.ends_with("/likelimit") {
+            return ok_json(json!({ "likes": 8, "superlikes": 3 }));
+        }
+        if method == "POST" && url.ends_with("/rec/v2") {
+            return ok_json(json!({
+                "feeds": [{
+                    "origin": "compatibles",
+                    "subjects": [
+                        { "subjectId": "d0", "ratingToken": "rt-d0" },
+                        { "subjectId": "d1", "ratingToken": "rt-d1" }
+                    ]
+                }]
+            }));
+        }
+        if method == "GET" && url.ends_with("/standouts/v3") {
+            return ok_json(json!({
+                "standouts": [
+                    { "subjectId": "s0", "ratingToken": "rt-s0", "reason": "Popular prompt" },
+                    { "subjectId": "s1", "ratingToken": "rt-s1", "reason": "Great photos" }
+                ]
+            }));
+        }
+        if method == "GET" && url.ends_with("/like/v2") {
+            // Return 3 likes; only first 2 come back hydrated initially to test on-demand hydration of l2
+            return ok_json(json!({
+                "likes": [
+                    {
+                        "subjectId": "l0",
+                        "rating": {
+                            "ratingId": "rl0", "ratingToken": "rt-l0", "initiatedWith": "superlike",
+                            "created": "2026-12-19T10:00:00Z",
+                            "content": { "comment": "Loved your bookstore note!", "prompt": { "promptId": "p_1", "answer": "Rainy bookstores" } }
+                        }
+                    },
+                    {
+                        "subjectId": "l1",
+                        "rating": {
+                            "ratingId": "rl1", "ratingToken": "rt-l1",
+                            "created": "2026-12-19T11:00:00Z",
+                            "content": { "comment": "Great espresso shot" }
+                        }
+                    },
+                    {
+                        "subjectId": "l2",
+                        "rating": {
+                            "ratingId": "rl2", "ratingToken": "rt-l2",
+                            "created": "2026-12-19T12:00:00Z",
+                            "content": { "comment": "Fellow hiker!" }
+                        }
+                    }
+                ]
+            }));
+        }
+        if method == "GET" && url.contains("/user/v3/public?ids=") {
+            if url.contains("ids=l2") {
+                hl2.set(true);
+                return ok_json(json!([
+                    { "userId": "l2", "profile": { "firstName": "Tessa", "age": 29, "location": { "name": "DUMBO" } } }
+                ]));
+            }
+            return ok_json(json!([
+                { "userId": "d0", "profile": { "firstName": "Avery", "age": 28, "selfieVerified": true } },
+                { "userId": "d1", "profile": { "firstName": "Jordan", "age": 30 } },
+                { "userId": "s0", "profile": { "firstName": "Quinn", "age": 27, "selfieVerified": true } },
+                { "userId": "s1", "profile": { "firstName": "Rowan", "age": 29 } },
+                { "userId": "l0", "profile": { "firstName": "Sage", "age": 26, "selfieVerified": true, "location": { "name": "Park Slope" } } },
+                { "userId": "l1", "profile": { "firstName": "Nora", "age": 31, "location": { "name": "West Village" } } }
+            ]));
+        }
+        if method == "GET" && url.contains("/content/v2/public?ids=") {
+            if url.contains("ids=l2") {
+                return ok_json(json!([{
+                    "userId": "l2",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l2_0.jpg", "contentId": "l2p0" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l2_1.jpg", "contentId": "l2p1" }
+                        ],
+                        "answers": [{ "contentId": "l2a0", "promptId": "p_1", "answer": "Trail sunrise coffee" }]
+                    }
+                }]));
+            }
+            return ok_json(json!([
+                {
+                    "userId": "d0",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/d0_0.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/d0_1.jpg" }
+                        ],
+                        "answers": [
+                            { "promptId": "p_1", "answer": "First" },
+                            { "promptId": "p_1", "answer": "Second" }
+                        ],
+                        "promptPolls": [{ "id": "dp1", "question": "Sunday?", "options": ["Books", "Tea", "Walk"] }]
+                    }
+                },
+                {
+                    "userId": "d1",
+                    "content": {
+                        "photos": [{ "url": "https://media.hingenexus.com/image/upload/v1/d1_0.jpg" }],
+                        "answers": [{ "promptId": "p_1", "answer": "Music" }]
+                    }
+                },
+                {
+                    "userId": "s0",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/s0_0.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/s0_1.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/s0_2.jpg" }
+                        ],
+                        "answers": [{ "promptId": "p_1", "answer": "Maps" }],
+                        "voicePrompts": [{ "id": "vp1", "question": "Story", "transcript": "A quiet train ride." }]
+                    }
+                },
+                {
+                    "userId": "s1",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/s1_0.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/s1_1.jpg" }
+                        ],
+                        "answers": [
+                            { "promptId": "p_1", "answer": "Jazz" },
+                            { "promptId": "p_1", "answer": "Poetry" }
+                        ],
+                        "promptPolls": [{ "id": "sp1", "question": "Pick one", "options": ["Film", "Opera"] }]
+                    }
+                },
+                {
+                    "userId": "l0",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l0_0.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l0_1.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l0_2.jpg" }
+                        ],
+                        "answers": [
+                            { "promptId": "p_1", "answer": "Sourdough" },
+                            { "promptId": "p_1", "answer": "Bookshops" }
+                        ],
+                        "promptPolls": [{ "id": "lp1", "question": "First date", "options": ["Coffee", "Gallery", "Walk"] }]
+                    }
+                },
+                {
+                    "userId": "l1",
+                    "content": {
+                        "photos": [
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l1_0.jpg" },
+                            { "url": "https://media.hingenexus.com/image/upload/v1/l1_1.jpg" }
+                        ],
+                        "answers": [{ "promptId": "p_1", "answer": "Vinyl" }]
+                    }
+                }
+            ]));
+        }
+        if method == "POST" && url.ends_with("/rate/v2/initiate") {
+            return ok_json(json!({ "matched": false }));
+        }
+        if method == "POST" && url.ends_with("/rate/v2/respond") {
+            return ok_json(json!({ "matched": true }));
+        }
+        if method == "GET" && url.ends_with("/connection/v2") {
+            let conns: Vec<Value> = (0..8)
+                .map(|i| json!({ "initiatorId": format!("m{i}"), "subjectId": format!("m{i}"), "created": "2026-12-19T09:00:00Z" }))
+                .collect();
+            return ok_json(json!({ "connections": conns }));
+        }
+        if method == "GET" && url.contains("/my_group_channels") {
+            let chs: Vec<Value> = (0..8)
+                .map(|i| json!({
+                    "channel_url": format!("ch_qa_{i}"),
+                    "members": [
+                        { "user_id": TEST_SELF_ID },
+                        { "user_id": format!("m{i}"), "nickname": format!("Match{i}"), "profile_url": format!("https://media.hingenexus.com/image/upload/v1/m{i}.jpg") }
+                    ],
+                    "last_message": { "message_id": 100 + i, "message": format!("Hi {i}"), "created_at": 1735000000000i64 + i as i64 * 1000, "user": { "user_id": format!("m{i}") } }
+                }))
+                .collect();
+            return ok_json(json!({ "channels": chs }));
+        }
+        if method == "GET" && url.contains("/group_channels/") && url.contains("/messages") {
+            let msgs: Vec<Value> = (0..9)
+                .map(|i| json!({
+                    "message_id": 200 + i,
+                    "message": format!("Msg {i}"),
+                    "created_at": 1735000000000i64 + i as i64 * 1000,
+                    "user": { "user_id": if i % 2 == 0 { "m0" } else { TEST_SELF_ID } }
+                }))
+                .collect();
+            return ok_json(json!({ "messages": msgs }));
+        }
+        if method == "POST" && url.ends_with("/message/send") {
+            return ok_json(json!({ "messageId": "sent-qa-1" }));
+        }
+        if method == "GET" && url.ends_with("/user/v3") {
+            return ok_json(json!({ "userId": TEST_SELF_ID, "profile": { "firstName": "Taylor", "age": 29 } }));
+        }
+        if method == "GET" && url.ends_with("/content/v2") {
+            // Only 2 answers -> Prompt 3 must NOT render a dead Edit button!
+            return ok_json(json!({
+                "content": {
+                    "photos": [{ "url": "https://media.hingenexus.com/image/upload/v1/self.jpg" }],
+                    "answers": [
+                        { "contentId": "a0", "promptId": "p_1", "answer": "One" },
+                        { "contentId": "a1", "promptId": "p_1", "answer": "Two" }
+                    ]
+                }
+            }));
+        }
+        ok_json(json!({}))
+    });
+
+    // 1. Discover: 2 photos, 2 answers + 1 poll -> 3 reachable pages!
+    let disc_0 = audit_view_json("qa_disc_0", &dispatch_event(PluginEvent::Init));
+    assert_all_media_optimized("qa_disc_0", &disc_0);
+    assert_eq!(disc_0["total_pages"].as_u64(), Some(3));
+    let disc_2 = audit_view_json("qa_disc_2", &dispatch_event(PluginEvent::PageChange { page: 2 }));
+    assert_eq!(disc_2["page"].as_u64(), Some(2));
+    assert!(serde_json::to_string(&disc_2).unwrap().contains("PROMPT POLL"));
+    let _ = dispatch_event(PluginEvent::Action { id: "discover:skip".into() });
+
+    // 2. Standouts: deck swipe + open full profile + swipe all pages (including voice prompt) + close
+    let st_deck = audit_view_json("qa_standouts_deck", &dispatch_event(PluginEvent::Action { id: "tab:standouts".into() }));
+    assert_all_media_optimized("qa_standouts_deck", &st_deck);
+    assert_eq!(st_deck["total_pages"].as_u64(), Some(2));
+    let st_open = audit_view_json("qa_standouts_full_0", &dispatch_event(PluginEvent::Action { id: "standouts:open_profile".into() }));
+    assert_all_media_optimized("qa_standouts_full_0", &st_open);
+    assert_eq!(st_open["total_pages"].as_u64(), Some(3));
+    let st_p1 = audit_view_json("qa_standouts_full_1", &dispatch_event(PluginEvent::PageChange { page: 1 }));
+    assert_eq!(st_p1["page"].as_u64(), Some(1));
+    assert!(serde_json::to_string(&st_p1).unwrap().contains("VOICE / VIDEO PROMPT"));
+    let st_close = audit_view_json("qa_standouts_close", &dispatch_event(PluginEvent::Action { id: "standouts:close_profile".into() }));
+    assert_eq!(st_close["total_pages"].as_u64(), Some(2));
+
+    // 3. Likes You: deck swipe + prefetch order + open full profile + swipe photos/prompts/poll + pass + on-demand hydrate l2 + match
+    let lk_deck = audit_view_json("qa_likes_deck", &dispatch_event(PluginEvent::Action { id: "tab:likes".into() }));
+    assert_all_media_optimized("qa_likes_deck", &lk_deck);
+    assert_eq!(lk_deck["total_pages"].as_u64(), Some(3));
+    let lk_cmds = lk_deck["canvas"]["commands"].as_array().unwrap();
+    assert_eq!(
+        lk_cmds.iter().filter(|c| c["op"] == "hit_region" && c["id"] == "likes:open_profile").count(),
+        3,
+        "portrait, header, and View Full Profile button must all trigger likes:open_profile"
+    );
+    assert!(lk_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "likes:match"));
+    assert!(lk_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "likes:pass"));
+    assert_eq!(
+        lk_deck["remote_assets"]["__prefetch__0"].as_str(),
+        Some("https://media.hingenexus.com/image/upload/w_520,q_70/v1/l0_1.jpg")
+    );
+    assert_eq!(
+        lk_deck["remote_assets"]["__prefetch__1"].as_str(),
+        Some("https://media.hingenexus.com/image/upload/w_520,q_70/v1/l0_2.jpg")
+    );
+    assert_eq!(
+        lk_deck["remote_assets"]["__prefetch__2"].as_str(),
+        Some("https://media.hingenexus.com/image/upload/w_520,q_70/v1/l1_0.jpg")
+    );
+
+    // Open l0 full profile (3 photos, 2 answers + 1 poll -> total_pages == 3)
+    let lk_full_0 = audit_view_json("qa_likes_full_0", &dispatch_event(PluginEvent::Action { id: "likes:open_profile".into() }));
+    assert_all_media_optimized("qa_likes_full_0", &lk_full_0);
+    assert_eq!(lk_full_0["total_pages"].as_u64(), Some(3));
+    let lk_full_0_str = serde_json::to_string(&lk_full_0).unwrap();
+    assert!(lk_full_0_str.contains("Loved your bookstore note!"));
+    assert!(lk_full_0["canvas"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["op"] == "hit_region" && c["id"] == "likes:close_profile"));
+    assert!(!lk_full_0_str.contains("discover:like:"));
+    assert!(!lk_full_0_str.contains("standouts:like:"));
+
+    let lk_full_2 = audit_view_json("qa_likes_full_2", &dispatch_event(PluginEvent::PageChange { page: 2 }));
+    assert_eq!(lk_full_2["page"].as_u64(), Some(2));
+    assert!(serde_json::to_string(&lk_full_2).unwrap().contains("PROMPT POLL"));
+    let lk_full_1 = audit_view_json("qa_likes_full_1", &dispatch_event(PluginEvent::Action { id: "likes:page_prev".into() }));
+    assert_eq!(lk_full_1["page"].as_u64(), Some(1));
+    let lk_full_2b = audit_view_json("qa_likes_full_2b", &dispatch_event(PluginEvent::Action { id: "likes:page_next".into() }));
+    assert_eq!(lk_full_2b["page"].as_u64(), Some(2));
+
+    // Pass from inside l0 full profile -> returns cleanly to deck (2 left)
+    let lk_after_pass = audit_view_json("qa_likes_after_pass", &dispatch_event(PluginEvent::Action { id: "likes:pass".into() }));
+    assert_eq!(lk_after_pass["total_pages"].as_u64(), Some(2));
+
+    // Swipe deck to l2 (initially unhydrated), open full profile -> triggers on-demand hydration!
+    let _ = dispatch_event(PluginEvent::PageChange { page: 1 });
+    let lk_l2_full = audit_view_json("qa_likes_l2_hydrated", &dispatch_event(PluginEvent::Action { id: "likes:open_profile".into() }));
+    assert!(hydrated_l2.get(), "opening unhydrated like must hydrate full PublicProfile");
+    assert_eq!(lk_l2_full["total_pages"].as_u64(), Some(2));
+    assert!(serde_json::to_string(&lk_l2_full).unwrap().contains("Tessa"));
+    let _ = dispatch_event(PluginEvent::Action { id: "likes:close_profile".into() });
+
+    // 4. Matches: 8 matches -> 2 pages, swipe page 0 -> 1 -> 0, open chat
+    let m0 = audit_view_json("qa_matches_0", &dispatch_event(PluginEvent::Action { id: "tab:matches".into() }));
+    assert_all_media_optimized("qa_matches_0", &m0);
+    assert_eq!(m0["page"].as_u64(), Some(0));
+    assert_eq!(m0["total_pages"].as_u64(), Some(2));
+    let m1 = audit_view_json("qa_matches_1", &dispatch_event(PluginEvent::PageChange { page: 1 }));
+    assert_eq!(m1["page"].as_u64(), Some(1));
+    let _ = dispatch_event(PluginEvent::PageChange { page: 0 });
+
+    // 5. Chat: 9 messages -> 2 pages, swipe older/newer, send message, back to matches
+    let c0 = audit_view_json("qa_chat_0", &dispatch_event(PluginEvent::Action { id: "matches:open:ch_qa_0".into() }));
+    assert_all_media_optimized("qa_chat_0", &c0);
+    assert_eq!(c0["page"].as_u64(), Some(0));
+    assert_eq!(c0["total_pages"].as_u64(), Some(2));
+    let c1 = audit_view_json("qa_chat_1", &dispatch_event(PluginEvent::PageChange { page: 1 }));
+    assert_eq!(c1["page"].as_u64(), Some(1));
+    let c0_back = audit_view_json("qa_chat_newer", &dispatch_event(PluginEvent::Action { id: "chat:page:next".into() }));
+    assert_eq!(c0_back["page"].as_u64(), Some(0));
+    audit_view_json("qa_chat_send", &dispatch_event(PluginEvent::SearchSubmit { query: "Hello!".into() }));
+    audit_view_json("qa_chat_back", &dispatch_event(PluginEvent::Action { id: "chat:back".into() }));
+
+    // 6. Profile: with only 2 saved answers, prompt:2 Edit button must NOT be rendered
+    let prof_v = audit_view_json("qa_profile", &dispatch_event(PluginEvent::Action { id: "tab:profile".into() }));
+    let prof_cmds = prof_v["canvas"]["commands"].as_array().unwrap();
+    assert!(prof_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "profile:edit:prompt:0"));
+    assert!(prof_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "profile:edit:prompt:1"));
+    assert!(!prof_cmds.iter().any(|c| c["op"] == "hit_region" && c["id"] == "profile:edit:prompt:2"));
 }
 
 #[test]

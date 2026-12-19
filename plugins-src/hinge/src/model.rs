@@ -285,13 +285,11 @@ impl PublicProfile {
 
     /// Number of discrete E-Ink pages needed to view all photos, prompts, and extras cleanly.
     pub fn total_pages(&self) -> usize {
-        let base = self.photos.len().max(self.answers.len()).max(1);
-        let with_extras = if !self.extras.is_empty() && base <= 1 {
-            2
-        } else {
-            base
-        };
-        with_extras.clamp(1, 6)
+        self.photos
+            .len()
+            .max(self.answers.len() + self.extras.len())
+            .max(1)
+            .clamp(1, 6)
     }
 
     pub fn vitals_summary(&self) -> String {

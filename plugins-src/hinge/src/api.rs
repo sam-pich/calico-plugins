@@ -1148,6 +1148,36 @@ impl<'a> HingeClient<'a> {
         Ok(likes)
     }
 
+    pub fn fetch_single_public_profile(
+        &mut self,
+        subject_id: &str,
+        rating_token: &str,
+        origin: &str,
+        prompts: &BTreeMap<String, String>,
+    ) -> Result<Option<PublicProfile>, String> {
+        let _ = self.require_hinge_auth()?;
+        let id = subject_id.trim();
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let ids = vec![id.to_string()];
+        let (users_map, contents_map) = self.fetch_public_maps(&ids, None)?;
+        let u = users_map.get(id);
+        let c = contents_map.get(id);
+        if u.is_some() || c.is_some() {
+            Ok(Some(build_public_profile(
+                id,
+                rating_token,
+                origin,
+                u,
+                c,
+                prompts,
+            )))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn respond_like(&mut self, like: &IncomingLike, accept: bool) -> Result<bool, String> {
         let _ = self.require_hinge_auth()?;
         self.ensure_device_ids();
@@ -2001,7 +2031,8 @@ fn build_public_profile(
 }
 
 const HINGE_MEDIA_UPLOAD_PREFIX: &str = "https://media.hingenexus.com/image/upload/";
-const HINGE_PHOTO_TRANSFORM: &str = "c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75";
+pub const HINGE_IMG_TRANSFORM: &str = "w_520,q_70";
+const LEGACY_HINGE_IMG_TRANSFORM: &str = "c_fill,w_520,h_520,g_face,e_grayscale,f_jpg,q_75";
 
 pub fn optimize_hinge_photo_url(url: &str) -> String {
     let trimmed = url.trim();
@@ -2010,6 +2041,17 @@ pub fn optimize_hinge_photo_url(url: &str) -> String {
     };
     if rest.is_empty() {
         return url.to_string();
+    }
+    let legacy_prefix = format!("{LEGACY_HINGE_IMG_TRANSFORM}/");
+    if let Some(after_legacy) = rest.strip_prefix(&legacy_prefix) {
+        if after_legacy.is_empty() {
+            return trimmed.to_string();
+        }
+        return format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_IMG_TRANSFORM}/{after_legacy}");
+    }
+    let current_prefix = format!("{HINGE_IMG_TRANSFORM}/");
+    if rest.starts_with(&current_prefix) {
+        return trimmed.to_string();
     }
     let first_seg = rest.split('/').next().unwrap_or("");
     let has_transform = first_seg.contains(',')
@@ -2022,16 +2064,18 @@ pub fn optimize_hinge_photo_url(url: &str) -> String {
     if has_transform {
         return trimmed.to_string();
     }
-    format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_PHOTO_TRANSFORM}/{rest}")
+    format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_IMG_TRANSFORM}/{rest}")
 }
 
-fn unoptimize_hinge_photo_url(url: &str) -> String {
-    let prefix = format!("{HINGE_MEDIA_UPLOAD_PREFIX}{HINGE_PHOTO_TRANSFORM}/");
-    if let Some(rest) = url.trim().strip_prefix(&prefix) {
-        format!("{HINGE_MEDIA_UPLOAD_PREFIX}{rest}")
-    } else {
-        url.to_string()
+pub fn unoptimize_hinge_photo_url(url: &str) -> String {
+    let trimmed = url.trim();
+    for transform in [HINGE_IMG_TRANSFORM, LEGACY_HINGE_IMG_TRANSFORM] {
+        let prefix = format!("{HINGE_MEDIA_UPLOAD_PREFIX}{transform}/");
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            return format!("{HINGE_MEDIA_UPLOAD_PREFIX}{rest}");
+        }
     }
+    url.to_string()
 }
 
 fn parse_photos(content_obj: &Value, prompts: &BTreeMap<String, String>) -> Vec<PhotoAsset> {
