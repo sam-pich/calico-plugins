@@ -1,0 +1,76 @@
+id = "calico.hinge"
+name = "Hinge"
+version = "0.1.0"
+description = "Calm monochrome Hinge client for Kindle: sign in via Phone QR or SMS, browse live profiles, photos, and prompts, send thoughtful likes, comments, and roses, view Standouts and Likes You, chat with matches, and manage your profile and preferences."
+author = "Calico"
+kind = "app"
+min_calico_api = 1
+entry_wasm = "plugin.wasm"
+
+[permissions]
+network_domains = [
+    "prod-api.hingeaws.net",
+    "api-3cdad91c-1e0d-4a0d-bbee-9671988bf9e9.sendbird.com",
+    "*.sendbird.com",
+    "*.hingenexus.com",
+    "*.hinge.co",
+    "*.hingeaws.net",
+    "*.cloudinary.com",
+    "*.cloudfront.net",
+]
+allow_custom_bridge = true
+books_import = false
+storage_kv = true
+ui_screen = true
+
+[[permissions.secrets]]
+key = "hinge_auth_token"
+label = "Hinge Session Token"
+description = "Filled automatically when you sign in on your phone or Kindle."
+
+[[permissions.secrets]]
+key = "sendbird_auth_token"
+label = "Chat Session Token"
+description = "Keeps your Hinge conversations connected automatically."
+
+[[permissions.config_fields]]
+key = "hinge_phone"
+label = "Phone Number"
+description = "Phone number for your Hinge account including country code (for example +1)."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "hinge_identity_id"
+label = "Account ID"
+description = "Filled automatically after signing in."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "hinge_device_id"
+label = "Device ID"
+description = "Saved automatically to keep your Kindle recognized as one device."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "hinge_install_id"
+label = "Install ID"
+description = "Saved automatically during sign-in."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "hinge_session_id"
+label = "Session ID"
+description = "Current session identifier saved automatically during sign-in."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "api_base_url"
+label = "Custom Hinge Server (Optional)"
+description = "Leave blank to connect directly to Hinge."
+default_value = ""
+
+[[permissions.config_fields]]
+key = "sendbird_base_url"
+label = "Custom Chat Server (Optional)"
+description = "Leave blank to use standard Hinge messaging."
+default_value = ""

@@ -1,0 +1,5 @@
+/target
+/dist
+/assets_raw
+__pycache__/
+*.pyc

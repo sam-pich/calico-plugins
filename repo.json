@@ -3,7 +3,7 @@
   "repo_name": "Calico Official (GitHub)",
   "repo_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/repo.json",
   "public_key_hex": "4c3a1a636d98a44c5f752e527577f213153b081b9d2cf8d2b9eaa8731cf2bd66",
-  "updated_epoch": 1797715300,
+  "updated_epoch": 1797716436,
   "plugins": [
     {
       "id": "calico.anki",
@@ -64,6 +64,90 @@
         ]
       },
       "signature_hex": "352b858d6e93e5971d99896979565628623105bb7e57881ed1d710952fd4d4b59825ce9243379702c0c7f3200dad4199f4cff6b721655cb38f73cef48c08f20e"
+    },
+    {
+      "id": "calico.hinge",
+      "name": "Hinge",
+      "version": "0.1.0",
+      "description": "Calm monochrome Hinge client for Kindle: sign in via Phone QR or SMS, browse live profiles, photos, and prompts, send thoughtful likes, comments, and roses, view Standouts and Likes You, chat with matches, and manage your profile and preferences.",
+      "kind": "app",
+      "download_url": "https://raw.githubusercontent.com/sam-pich/calico-plugins/main/plugins/hinge.calico-plugin",
+      "sha256": "019ece34c0ba34dce2f00e3f5de3018558ffbed6cc77e5daf55ba951863de1ac",
+      "size_bytes": 235912,
+      "permissions": {
+        "network_domains": [
+          "prod-api.hingeaws.net",
+          "api-3cdad91c-1e0d-4a0d-bbee-9671988bf9e9.sendbird.com",
+          "*.sendbird.com",
+          "*.hingenexus.com",
+          "*.hinge.co",
+          "*.hingeaws.net",
+          "*.cloudinary.com",
+          "*.cloudfront.net"
+        ],
+        "allow_custom_bridge": true,
+        "books_import": false,
+        "storage_kv": true,
+        "ui_screen": true,
+        "desk_widget": false,
+        "secrets": [
+          {
+            "key": "hinge_auth_token",
+            "label": "Hinge Session Token",
+            "description": "Filled automatically when you sign in on your phone or Kindle."
+          },
+          {
+            "key": "sendbird_auth_token",
+            "label": "Chat Session Token",
+            "description": "Keeps your Hinge conversations connected automatically."
+          }
+        ],
+        "config_fields": [
+          {
+            "key": "hinge_phone",
+            "label": "Phone Number",
+            "description": "Phone number for your Hinge account including country code (for example +1).",
+            "default_value": ""
+          },
+          {
+            "key": "hinge_identity_id",
+            "label": "Account ID",
+            "description": "Filled automatically after signing in.",
+            "default_value": ""
+          },
+          {
+            "key": "hinge_device_id",
+            "label": "Device ID",
+            "description": "Saved automatically to keep your Kindle recognized as one device.",
+            "default_value": ""
+          },
+          {
+            "key": "hinge_install_id",
+            "label": "Install ID",
+            "description": "Saved automatically during sign-in.",
+            "default_value": ""
+          },
+          {
+            "key": "hinge_session_id",
+            "label": "Session ID",
+            "description": "Current session identifier saved automatically during sign-in.",
+            "default_value": ""
+          },
+          {
+            "key": "api_base_url",
+            "label": "Custom Hinge Server (Optional)",
+            "description": "Leave blank to connect directly to Hinge.",
+            "default_value": ""
+          },
+          {
+            "key": "sendbird_base_url",
+            "label": "Custom Chat Server (Optional)",
+            "description": "Leave blank to use standard Hinge messaging.",
+            "default_value": ""
+          }
+        ]
+      },
+      "signature_hex": "63a3e81416e29cc37c13bf1d864d9c1f966fd65f404213157a36a9b36360a5db8dab751dde3cb8f2d12e9dc480d89e1bf3cf21e5a97c510bcb7c605ec76e2606"
     },
     {
       "id": "calico.krillion",
