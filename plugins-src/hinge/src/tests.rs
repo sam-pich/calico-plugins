@@ -2060,3 +2060,112 @@ fn sendbird_401_auto_refreshes_token_and_likes_skip_responds_skip() {
         assert_eq!(val["rating"].as_str(), Some("skip"));
     });
 }
+
+#[test]
+fn hinge_v10_view_token_post_hydration_likes_left_question_id_and_409_426() {
+    setup_mock();
+    configure_signed_in_secrets();
+
+    let saw_post_users = Rc::new(Cell::new(false));
+    let saw_post_content = Rc::new(Cell::new(false));
+    let pu = saw_post_users.clone();
+    let pc = saw_post_content.clone();
+
+    mock_host::set_http_handler(move |req: &HttpReq| {
+        assert_eq!(
+            req.headers.get("x-app-version").map(String::as_str),
+            Some("10.16.0")
+        );
+        assert_eq!(
+            req.headers.get("x-build-number").map(String::as_str),
+            Some("12400")
+        );
+        if req.method == "POST" && req.url.ends_with("/prompts") {
+            return ok_json(json!({
+                "prompts": [
+                    { "id": "q-real-1", "prompt": "My simple pleasures" }
+                ]
+            }));
+        }
+        if req.method == "GET" && req.url.ends_with("/likelimit") {
+            return ok_json(json!({
+                "likesLeft": 7,
+                "superlikesLeft": 2,
+                "freeSuperlikesLeft": 1
+            }));
+        }
+        if req.method == "POST" && req.url.ends_with("/rec/v2") {
+            return ok_json(json!({
+                "feeds": [{
+                    "origin": "compatibles",
+                    "viewToken": "vt-live-abc123",
+                    "subjects": [
+                        { "subjectId": "900001", "ratingToken": "rt-900001" }
+                    ]
+                }]
+            }));
+        }
+        if req.method == "POST" && req.url.ends_with("/user/v3/public") {
+            let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+            assert_eq!(body["viewToken"].as_str(), Some("vt-live-abc123"));
+            assert_eq!(body["ids"][0].as_str(), Some("900001"));
+            pu.set(true);
+            return ok_json(json!([
+                { "userId": "900001", "profile": { "firstName": "Elena", "age": 27 } }
+            ]));
+        }
+        if req.method == "POST" && req.url.ends_with("/content/v2/public") {
+            let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+            assert_eq!(body["viewToken"].as_str(), Some("vt-live-abc123"));
+            assert_eq!(body["ids"][0].as_str(), Some("900001"));
+            pc.set(true);
+            return ok_json(json!([
+                {
+                    "userId": "900001",
+                    "content": {
+                        "photos": [{ "url": "https://media.hingenexus.com/test/900001.jpg", "contentId": "p1" }],
+                        "answers": [{ "contentId": "a1", "questionId": "q-real-1", "response": "Morning espresso" }]
+                    }
+                }
+            ]));
+        }
+        if req.method == "GET" && req.url.contains("/public?ids=") {
+            return HttpResp { ok: false, status: 405, ..Default::default() };
+        }
+        ok_json(json!({}))
+    });
+
+    let v = dispatch_event(PluginEvent::Init);
+    let parsed = audit_view_json("hinge_v10_discover", &v);
+    assert!(saw_post_users.get(), "must use POST /user/v3/public with viewToken");
+    assert!(saw_post_content.get(), "must use POST /content/v2/public with viewToken");
+    let raw = std::str::from_utf8(&v).unwrap();
+    assert!(raw.contains("Elena"), "hydrated profile name missing");
+    assert!(
+        raw.to_ascii_lowercase().contains("my simple pleasures"),
+        "questionId lookup failed"
+    );
+    assert!(raw.contains("Morning espresso"), "response text missing");
+    assert!(raw.contains("7"), "likesLeft not parsed");
+    assert!(
+        parsed["remote_assets"]
+            .as_object()
+            .is_some_and(|m| m.values().any(|u| u.as_str() == Some("https://media.hingenexus.com/test/900001.jpg")))
+    );
+
+    let cfg = crate::api::ApiConfig::default();
+    let mut sess = crate::model::SessionCredentials::default();
+    let mut client = crate::api::HingeClient::new(&cfg, &mut sess, 1_900_000_000_000);
+    mock_host::set_http_handler(|req: &HttpReq| {
+        if req.url.ends_with("/identity/install") {
+            return HttpResp { ok: false, status: 409, body: r#"{"message":"Error"}"#.into(), ..Default::default() };
+        }
+        if req.url.ends_with("/auth/sms/v2/initiate") {
+            return HttpResp { ok: false, status: 426, body: r#"{"title":"Update now!"}"#.into(), ..Default::default() };
+        }
+        ok_json(json!({}))
+    });
+    let err = client.initiate_sms("+15551234567").unwrap_err();
+    assert!(err.contains("newer app version"), "expected 426 message, got: {err}");
+    assert!(sess.installed, "409 on /identity/install should mark installed=true");
+}

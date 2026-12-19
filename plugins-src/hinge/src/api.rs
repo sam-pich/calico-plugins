@@ -26,8 +26,8 @@ pub const DEFAULT_SENDBIRD_BASE_URL: &str =
     "https://api-3cdad91c-1e0d-4a0d-bbee-9671988bf9e9.sendbird.com";
 pub const SENDBIRD_APP_ID: &str = "3CDAD91C-1E0D-4A0D-BBEE-9671988BF9E9";
 
-const HINGE_APP_VERSION: &str = "9.91.0";
-const HINGE_BUILD_NUMBER: &str = "11639";
+const HINGE_APP_VERSION: &str = "10.16.0";
+const HINGE_BUILD_NUMBER: &str = "12400";
 const HINGE_OS_VERSION: &str = "26.0";
 const SENDBIRD_SDK_VERSION: &str = "4.26.0";
 const DEFAULT_TIMEOUT_MS: u64 = 12_000;
@@ -463,6 +463,8 @@ impl<'a> HingeClient<'a> {
             401 => "Your Hinge session expired. Sign in again to continue.",
             403 => "Hinge asked to verify your sign-in on your phone. Open Hinge on your phone or sign in again.",
             404 => "That profile or conversation is no longer available.",
+            409 => "That action is already completed. Refresh and try again.",
+            426 => "Hinge requested a newer app version. Update Hinge in Apps -> Repos.",
             429 => "Hinge asked to slow down for a moment. Please wait a minute and try again.",
             500..=599 => "Hinge is temporarily unavailable. Please try again shortly.",
             _ => "Hinge could not respond right now. Please try again.",
@@ -485,7 +487,11 @@ impl<'a> HingeClient<'a> {
 
         if !self.session.installed {
             let install_body = json!({ "installId": &self.session.install_id });
-            let _ = self.hinge_request_json("POST", "/identity/install", Some(install_body), false)?;
+            let inst_resp =
+                self.hinge_request_raw("POST", "/identity/install", Some(install_body), false);
+            if inst_resp.status != 409 {
+                let _ = self.parse_json_response(&inst_resp)?;
+            }
             self.session.installed = true;
             self.session_dirty = true;
         }
@@ -650,10 +656,19 @@ impl<'a> HingeClient<'a> {
     pub fn fetch_like_limit(&mut self) -> Result<LikeLimit, String> {
         let _ = self.require_hinge_auth()?;
         let val = self.hinge_request_json("GET", "/likelimit", None, true)?;
-        let likes = get_i64_any(&val, &["likes", "remainingLikes", "remaining_likes"]).unwrap_or(0)
-            as i32;
-        let superlikes = get_i64_any(&val, &["superlikes", "roses", "remainingSuperlikes"])
-            .unwrap_or(0) as i32;
+        let likes = get_i64_any(
+            &val,
+            &["likesLeft", "likes", "remainingLikes", "remaining_likes"],
+        )
+        .unwrap_or(0) as i32;
+        let paid_roses = get_i64_any(
+            &val,
+            &["superlikesLeft", "superlikes", "roses", "remainingSuperlikes"],
+        )
+        .unwrap_or(0);
+        let free_roses = get_i64_any(&val, &["freeSuperlikesLeft", "free_superlikes_left"])
+            .unwrap_or(0);
+        let superlikes = (paid_roses + free_roses).max(0) as i32;
         Ok(LikeLimit { likes, superlikes })
     }
 
@@ -669,16 +684,28 @@ impl<'a> HingeClient<'a> {
             "activeToday": filter.active_today(),
         });
         let val = self.hinge_request_json("POST", "/rec/v2", Some(body), true)?;
+        let top_view_token = get_str_any(&val, &["viewToken", "view_token"]).unwrap_or_default();
 
-        let mut stubs = Vec::new();
+        let mut feed_batches: Vec<(String, Vec<SubjectStub>)> = Vec::new();
         let mut seen = BTreeSet::new();
+        let mut total = 0usize;
         if let Some(feeds) = get_val_any(&val, &["feeds"]).and_then(Value::as_array) {
             for feed in feeds {
+                if total >= MAX_HYDRATE_BATCH {
+                    break;
+                }
                 let feed_origin = get_str_any(feed, &["origin"])
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "compatibles".into());
+                let feed_vt = get_str_any(feed, &["viewToken", "view_token"])
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| top_view_token.clone());
+                let mut stubs = Vec::new();
                 if let Some(subjects) = get_val_any(feed, &["subjects"]).and_then(Value::as_array) {
                     for subj in subjects {
+                        if total >= MAX_HYDRATE_BATCH {
+                            break;
+                        }
                         let subject_id =
                             get_str_any(subj, &["subjectId", "subject_id", "userId", "id"])
                                 .unwrap_or_default();
@@ -696,11 +723,27 @@ impl<'a> HingeClient<'a> {
                             origin,
                             standout_reason: String::new(),
                         });
+                        total += 1;
+                    }
+                }
+                if !stubs.is_empty() {
+                    if let Some((_, existing)) =
+                        feed_batches.iter_mut().find(|(vt, _)| vt == &feed_vt)
+                    {
+                        existing.extend(stubs);
+                    } else {
+                        feed_batches.push((feed_vt, stubs));
                     }
                 }
             }
         }
-        self.hydrate_profiles(stubs, prompts, false)
+        let mut out = Vec::with_capacity(total);
+        for (vt, stubs) in feed_batches {
+            let vt_opt = (!vt.is_empty()).then_some(vt.as_str());
+            let mut batch = self.hydrate_profiles(stubs, prompts, false, vt_opt)?;
+            out.append(&mut batch);
+        }
+        Ok(out)
     }
 
     pub fn repeat_skipped(&mut self) -> Result<(), String> {
@@ -765,7 +808,9 @@ impl<'a> HingeClient<'a> {
             push_list(arr);
         }
 
-        self.hydrate_profiles(stubs, prompts, true)
+        let view_token = get_str_any(&val, &["viewToken", "view_token"]).unwrap_or_default();
+        let vt_opt = (!view_token.is_empty()).then_some(view_token.as_str());
+        self.hydrate_profiles(stubs, prompts, true, vt_opt)
     }
 
     fn hydrate_profiles(
@@ -773,6 +818,7 @@ impl<'a> HingeClient<'a> {
         stubs: Vec<SubjectStub>,
         prompts: &BTreeMap<String, String>,
         is_standout: bool,
+        view_token: Option<&str>,
     ) -> Result<Vec<PublicProfile>, String> {
         if stubs.is_empty() {
             return Ok(Vec::new());
@@ -782,7 +828,7 @@ impl<'a> HingeClient<'a> {
             .take(MAX_HYDRATE_BATCH)
             .map(|s| s.subject_id.clone())
             .collect();
-        let (users_map, contents_map) = self.fetch_public_maps(&ids)?;
+        let (users_map, contents_map) = self.fetch_public_maps(&ids, view_token)?;
 
         let mut out = Vec::with_capacity(ids.len());
         for stub in stubs.into_iter().take(MAX_HYDRATE_BATCH) {
@@ -803,25 +849,48 @@ impl<'a> HingeClient<'a> {
         Ok(out)
     }
 
-    fn fetch_public_maps(&mut self, ids: &[String]) -> Result<PublicMaps, String> {
+    fn fetch_public_maps(
+        &mut self,
+        ids: &[String],
+        view_token: Option<&str>,
+    ) -> Result<PublicMaps, String> {
         let cleaned = clean_user_ids(ids);
         if cleaned.is_empty() {
             return Ok((BTreeMap::new(), BTreeMap::new()));
         }
-        let csv = cleaned.join(",");
-
-        let users_val = self.hinge_request_json(
-            "GET",
-            &format!("/user/v3/public?ids={csv}"),
-            None,
-            true,
-        )?;
-        let content_val = self.hinge_request_json(
-            "GET",
-            &format!("/content/v2/public?ids={csv}"),
-            None,
-            true,
-        )?;
+        let vt = view_token.map(str::trim).filter(|s| !s.is_empty());
+        let (users_val, content_val) = if let Some(token) = vt {
+            let payload = json!({
+                "ids": &cleaned,
+                "viewToken": token,
+            });
+            let u_resp = self.hinge_request_raw("POST", "/user/v3/public", Some(payload.clone()), true);
+            if u_resp.status == 404 || u_resp.status == 405 {
+                let csv = cleaned.join(",");
+                let u = self.hinge_request_json("GET", &format!("/user/v3/public?ids={csv}"), None, true)?;
+                let c = self.hinge_request_json("GET", &format!("/content/v2/public?ids={csv}"), None, true)?;
+                (u, c)
+            } else {
+                let u = self.parse_json_response(&u_resp)?;
+                let c = self.hinge_request_json("POST", "/content/v2/public", Some(payload), true)?;
+                (u, c)
+            }
+        } else {
+            let csv = cleaned.join(",");
+            let u = self.hinge_request_json(
+                "GET",
+                &format!("/user/v3/public?ids={csv}"),
+                None,
+                true,
+            )?;
+            let c = self.hinge_request_json(
+                "GET",
+                &format!("/content/v2/public?ids={csv}"),
+                None,
+                true,
+            )?;
+            (u, c)
+        };
 
         let users_map = index_by_user_id(&users_val, &cleaned);
         let contents_map = index_by_user_id(&content_val, &cleaned);
@@ -1029,8 +1098,10 @@ impl<'a> HingeClient<'a> {
         }
 
         if !ids.is_empty() {
+            let like_vt = get_str_any(&val, &["viewToken", "view_token"]).unwrap_or_default();
+            let vt_opt = (!like_vt.is_empty()).then_some(like_vt.as_str());
             let hydrate_ids: Vec<String> = ids.into_iter().take(MAX_HYDRATE_BATCH).collect();
-            let (users_map, contents_map) = self.fetch_public_maps(&hydrate_ids)?;
+            let (users_map, contents_map) = self.fetch_public_maps(&hydrate_ids, vt_opt)?;
             for like in &mut likes {
                 let u = users_map.get(&like.subject_id);
                 let c = contents_map.get(&like.subject_id);
@@ -1239,7 +1310,9 @@ impl<'a> HingeClient<'a> {
         // Hydrate peer profiles & photos in one batched pair of requests (<= 2 calls).
         let peer_ids: Vec<String> = by_peer.keys().take(MAX_HYDRATE_BATCH).cloned().collect();
         if !peer_ids.is_empty() {
-            if let Ok((users_map, contents_map)) = self.fetch_public_maps(&peer_ids) {
+            let conn_vt = get_str_any(&conn_val, &["viewToken", "view_token"]).unwrap_or_default();
+            let vt_opt = (!conn_vt.is_empty()).then_some(conn_vt.as_str());
+            if let Ok((users_map, contents_map)) = self.fetch_public_maps(&peer_ids, vt_opt) {
                 for (pid, ch) in &mut by_peer {
                     let u = users_map.get(pid);
                     let c = contents_map.get(pid);
@@ -1909,7 +1982,9 @@ fn parse_photos(content_obj: &Value, prompts: &BTreeMap<String, String>) -> Vec<
         if url.trim().is_empty() {
             continue;
         }
-        let prompt_id = get_str_any(item, &["promptId", "prompt_id"]).unwrap_or_default();
+        let prompt_id =
+            get_str_any(item, &["questionId", "question_id", "promptId", "prompt_id"])
+                .unwrap_or_default();
         let prompt_text = get_str_any(item, &["promptText", "prompt_text", "question"])
             .filter(|s| !s.is_empty())
             .or_else(|| {
@@ -1968,7 +2043,9 @@ fn parse_answers(content_obj: &Value, prompts: &BTreeMap<String, String>) -> Vec
     };
     for item in arr {
         let answer = get_str_any(item, &["answer", "response"]).unwrap_or_default();
-        let prompt_id = get_str_any(item, &["promptId", "prompt_id"]).unwrap_or_default();
+        let prompt_id =
+            get_str_any(item, &["questionId", "question_id", "promptId", "prompt_id"])
+                .unwrap_or_default();
         let question = get_str_any(item, &["question"])
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
