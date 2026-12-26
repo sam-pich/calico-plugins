@@ -3,6 +3,46 @@
 version = 4
 
 [[package]]
+name = "calico-plugin-anki"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "calico-plugin-hinge"
+version = "0.2.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "calico-plugin-krillion"
+version = "0.2.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "calico-plugin-open-books"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "calico-plugin-oregon-trail"
+version = "0.2.3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "calico-plugin-spotify"
 version = "0.4.0"
 dependencies = [
