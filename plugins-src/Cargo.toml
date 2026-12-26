@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "anki",
+    "hinge",
+    "krillion",
+    "open-books",
+    "oregon-trail",
+    "spotify",
+]
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z"

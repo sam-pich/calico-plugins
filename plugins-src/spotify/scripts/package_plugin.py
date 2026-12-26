@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package calico.spotify WASM plugin into dist/spotify.calico-plugin."""
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -11,6 +12,17 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 ASSETS = ROOT / "assets"
 
+
+
+def resolve_wasm_path(wasm_filename: str) -> Path:
+    env_target = os.environ.get("CARGO_TARGET_DIR")
+    if env_target:
+        target_dir = Path(env_target)
+    elif (ROOT.parent / "Cargo.toml").is_file():
+        target_dir = ROOT.parent / "target"
+    else:
+        target_dir = ROOT / "target"
+    return target_dir / "wasm32-unknown-unknown" / "release" / wasm_filename
 
 def check_manifest_parity() -> None:
     cargo_text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
@@ -31,18 +43,13 @@ def check_manifest_parity() -> None:
         )
 
 
-def build_wasm(offline: bool = False) -> Path:
-    cmd = ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown"]
-    if offline:
-        cmd.append("--offline")
-    subprocess.run(cmd, cwd=ROOT, check=True)
-    wasm = (
-        ROOT
-        / "target"
-        / "wasm32-unknown-unknown"
-        / "release"
-        / "calico_plugin_spotify.wasm"
-    )
+def build_wasm(offline: bool = False, skip_build: bool = False, wasm_override: Path | None = None) -> Path:
+    if not skip_build:
+        cmd = ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown"]
+        if offline:
+            cmd.append("--offline")
+        subprocess.run(cmd, cwd=ROOT, check=True)
+    wasm = wasm_override if wasm_override is not None else resolve_wasm_path("calico_plugin_spotify.wasm")
     if not wasm.is_file():
         raise FileNotFoundError(f"Missing compiled wasm at {wasm}")
     return wasm
@@ -64,9 +71,17 @@ def package_bundle(wasm_path: Path) -> Path:
 
 
 def main() -> None:
-    offline = "--offline" in sys.argv[1:]
+    argv = sys.argv[1:]
+    offline = "--offline" in argv
+    skip_build = "--skip-build" in argv
+    wasm_override = None
+    if "--wasm" in argv:
+        idx = argv.index("--wasm")
+        if idx + 1 >= len(argv):
+            raise SystemExit("Missing path after --wasm")
+        wasm_override = Path(argv[idx + 1])
     check_manifest_parity()
-    wasm = build_wasm(offline=offline)
+    wasm = build_wasm(offline=offline, skip_build=skip_build, wasm_override=wasm_override)
     bundle = package_bundle(wasm)
     data = bundle.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
